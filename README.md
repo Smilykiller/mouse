@@ -1,55 +1,68 @@
-# AirGlide – phone as a wireless mouse (fixed version)
+# AirGlide 1.3
 
-## What was wrong (and is fixed here)
+Send files from Android to Windows, use your phone as a mousepad and keyboard, and view your laptop screen.
 
-| # | Problem | Effect |
-|---|---------|--------|
-| 1 | **Every receiver broadcast its beacon to its own port 5055, received it, and treated "5055" as the phone's ID – then ignored the real phone.** | Phone says "Streaming", packet counter rises, **cursor never moves** |
-| 2 | Laptop IP = first adapter found (often VirtualBox/WSL/VPN); phone trusted that advertised IP | Phone connected to an unreachable address |
-| 3 | Beacon sent only via `255.255.255.255` | Reached only one network adapter |
-| 4 | "Live/Connected" status was guessed from beacons only | Misleading status. Now the laptop answers each heartbeat (`AIRGLIDE_ACK`) |
-| 5 | Auto-connect overwrote an IP you typed manually | Fixed – manual choice is kept |
-| 6 | Keys (Enter/Backspace/arrows) used `SendKeys` from a background thread; text escaping mismatch; `keybd_event` unicode | Special keys/typing failed. Now `SendInput` everywhere |
-| 7 | Scroll strip far too fast (×0.25), two-finger scroll advertised but missing | Fixed (×0.05, two-finger scroll + long-press = right click) |
-| 8 | Android build blockers: missing `ic_airglide_logo.jpg`, missing `android.useAndroidX=true`, unused Firebase/Room/Moshi/Retrofit, bleeding-edge AGP 9 / Gradle 9 | Removed/pinned to stable AGP 8.7.3, Gradle 8.9, Kotlin 2.0.21 |
-| 9 | Node.js "receiver" only printed to the console | Removed |
+## Quick start
 
-## 1. Laptop (Windows)
+1. Run `AirGlide_Laptop_Receiver.exe` and keep it running.
+2. Install `AirGlide.apk` on the phone. Upgrading keeps existing app data.
+3. Connect both devices to the same Wi-Fi network, or connect the laptop to the phone's hotspot.
+4. Open **Files > Connect** and choose the laptop. If discovery fails, expand **Manual connection** and enter the receiver's IP with port `5055`.
+5. Choose a file and tap **Send to laptop**. The button stays above navigation. Files arrive in `Downloads/AirGlide_Drop` on Windows, preserving existing downloads.
 
-**Easiest – Python** (no compiler):
-1. Install Python 3 from python.org (tick *Add to PATH*).
-2. Double-click `Start_Laptop_Receiver.bat` (or `python desktop_receiver\airglide_receiver.py`).
-3. If Windows asks about the firewall → **Allow** (Private + Public). If the phone still can't connect, run `Fix_Firewall.bat`.
+For a permanent Windows installation, use `Install_AirGlide_Windows.bat`. The phone can share the installer from **Settings > Connection > Install laptop receiver**.
 
-macOS/Linux: `pip install pynput`, then `python3 desktop_receiver/airglide_receiver.py`.
+## Navigation
 
-**Native exe (optional):** install the .NET 8 SDK, then in `desktop_receiver`: `dotnet publish -c Release -r win-x64 --self-contained -o publish`.
+| Screen | Features |
+| --- | --- |
+| Files (home) | File sending, clipboard, laptop connection, Open mousepad |
+| Mousepad | Pointer, clicks, dragging, scrolling, keyboard, screen mirror, More controls |
+| Tools | Presentation, media, gamepad, displays, browser, custom shortcuts |
+| Themes | Expandable layouts, photo background, color themes |
+| Settings | Connection, pointer and scroll speed, feedback, air mouse, automatic lock, complete guide |
 
-## 2. Phone (Android)
-1. Android Studio → **File ▸ Open** → this folder (the one with `settings.gradle.kts`). Accept SDK/Gradle downloads, wait for sync.
-2. Plug in the phone (USB debugging) → **Run ▸**.
-3. Phone and laptop on the **same Wi-Fi** (or laptop on the phone's hotspot).
+Use the **?** button beside a feature for its instructions. Settings contains the complete guide.
 
-## 3. Reading the status pill
-* **Live** (green) – laptop answered. Everything works.
-* **No reply** (amber) – packets are sent but the laptop doesn't answer: receiver not running, wrong IP, firewall, or the router blocks device-to-device traffic ("AP/client isolation", common on guest/public Wi-Fi – use your phone's hotspot instead).
-* **No Wi-Fi** (red) – phone has no local network.
+## Mousepad
 
-Tip: if auto-discovery fails, type the IP shown in the receiver window into **Connect** in the app.
+- Move one finger to move the pointer. Tap to click, or tap twice to double-click.
+- Tap, hold the second touch, then move to drag. Lift to release.
+- Tap with two fingers to right-click, move two fingers to scroll, and pinch to zoom.
+- Swipe three fingers up for Task View, down for desktop, or sideways to switch apps.
+- **Drag lock** holds the left button until **Release drag** is tapped.
+- Classic and Split layouts include left and right buttons. Split adds a scroll strip.
 
-## Notes
-* Only one phone controls the PC at a time (stops strangers on shared Wi-Fi). The lock frees after 10 s of silence, or press **Release phone**.
-* Traffic is unencrypted UDP on your LAN – use trusted networks.
-* Windows cannot let a normal program control elevated windows (Task Manager, UAC prompts) unless the receiver runs as Administrator.
-* Python tests: `cd desktop_receiver && python -m unittest discover -s tests -v`.
+## Connections and mirroring
 
-## 4. Uninstalling from Laptop (Clean 1-Click Removal)
+Wi-Fi supports all controls, files, and mirroring. Bluetooth supports pointer, keyboard, and remote-control commands; files and mirroring still require a reachable Wi-Fi address.
 
-AirGlide supports full, clean uninstallation with zero leftover files or background services using any of the following methods:
+**Mirror screen** opens the laptop view in landscape. Pause/Resume controls streaming. Connection errors appear on screen and retry automatically. Only one phone controls the receiver at a time; use **Release phone** to allow another phone.
 
-1. **Windows Settings (Recommended)**: Open **Windows Settings ▸ Apps ▸ Installed Apps** (or Control Panel ▸ Programs and Features), locate **AirGlide Remote**, and click **Uninstall**.
-2. **Directly inside AirGlide**: Open the AirGlide Remote receiver window on your laptop, switch to the **Settings** tab, and click **🗑️ Uninstall AirGlide from this PC**.
-3. **From the System Tray**: Right-click the AirGlide icon in the Windows taskbar system tray and select **🗑️ Uninstall AirGlide...**.
-4. **1-Click Batch Script**: Double-click `Uninstall_AirGlide_Windows.bat` in the root folder or `%LOCALAPPDATA%\AirGlide\Uninstall.bat`.
-5. **Command Line**: Run `AirGlide.exe --uninstall` (add `--silent` for quiet uninstallation).
+If the laptop does not reply, check its IP, the receiver, and the shared network. Guest networks may block device-to-device connections. Controls use UDP `5055`, files and mirroring use TCP `5056`, and discovery uses UDP `5056`.
+
+Use a trusted local network: the current LAN protocol is unencrypted. Windows can prevent input to elevated applications when the receiver runs without administrator rights.
+
+## Build and check
+
+Android requires JDK 21, Android SDK 35, and the Gradle wrapper:
+
+```powershell
+./gradlew.bat :app:assembleRelease :app:lintRelease :app:testDebugUnitTest
+```
+
+Build and check the native receiver with the .NET SDK:
+
+```powershell
+dotnet publish desktop_receiver/AirGlideDesktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o desktop_receiver/publish
+dotnet run --project desktop_receiver/tests/HttpTransferTests.csproj
+```
+
+The built APK is `app/build/outputs/apk/release/app-release.apk`. Distribution files are `AirGlide.apk` and `AirGlide_Laptop_Receiver.exe` at the project root. When releasing, the Android receiver ZIP must contain the same Windows executable.
+
+The Python receiver supports basic controls. Use the native receiver for files and mirroring. See `VALIDATION.md` for verified checks and remaining device tests.
+
+## Uninstall
+
+Use Windows **Settings > Apps > AirGlide Remote > Uninstall**, the receiver's uninstall option, or `Uninstall_AirGlide_Windows.bat`.
 

@@ -103,6 +103,7 @@ fun MediaRemoteScreen(
                 color = Color(0xFF10B981)
             )
 
+            com.example.ui.components.HelpButton("Media remote", "Control the active media app, skip tracks or adjust volume. Seek buttons send left and right arrow keys to the focused player.")
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = CardDark,

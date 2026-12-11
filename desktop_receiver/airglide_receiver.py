@@ -23,20 +23,31 @@ We broadcast AIRGLIDE_BEACON:<host>:<ip>:<port> to UDP port 5056 (NEVER to our o
 """
 
 import argparse
+import base64
 import collections
 import ctypes
+import io
+import json
+import os
 import platform
 import queue
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import uuid
 
 DEFAULT_PORT = 5055
 DISCOVERY_PORT = 5056
 VALID_COMMANDS = frozenset("MCDUSKTPXAJBWNOQ")
 CONTROLLER_TIMEOUT = 10.0      # seconds of silence before another phone may take over
-IS_WINDOWS = platform.system() == "Windows"
+SYSTEM_NAME = platform.system()
+IS_WINDOWS = SYSTEM_NAME == "Windows"
+IS_MACOS = SYSTEM_NAME == "Darwin"
+IS_LINUX = SYSTEM_NAME == "Linux"
 
 
 # --------------------------------------------------------------------------------------
@@ -189,10 +200,14 @@ class DryRunInput:
     def action(self, act): self._rec("action", act)
     def display_jump(self, target="next"): self._rec("display_jump", target)
     def clipboard(self, b64): self._rec("clipboard", b64)
+    def get_clipboard(self): return ""
     def tab_switch(self, direction): self._rec("tab_switch", direction)
-    def move_abs(self, u, v): self._rec("move_abs", u, v)
-    def click_abs(self, u, v, btn="L"): self._rec("click_abs", u, v, btn)
+    def move_abs(self, u, v, display=1): self._rec("move_abs", u, v) if display == 1 else self._rec("move_abs", u, v, display)
+    def click_abs(self, u, v, btn="L", display=1): self._rec("click_abs", u, v, btn) if display == 1 else self._rec("click_abs", u, v, btn, display)
     def release_all(self): self._rec("release_all")
+    def screen_count(self): return 1
+    def screen_resolution(self, display=1): return (1920, 1080)
+    def capture_screen_jpeg(self, quality=55, max_dim=1280, display=1): return None
 
 
 # ---- Windows SendInput structures (defined everywhere so they can be unit-tested) ----
@@ -452,7 +467,6 @@ class WindowsInput:
             u.keybd_event(0x09, 0, 2, 0); u.keybd_event(0x10, 0, 2, 0); u.keybd_event(0x11, 0, 2, 0)
 
     def clipboard(self, b64):
-        import base64
         try:
             raw = base64.b64decode(b64).decode("utf-8", "ignore")
             if raw:
@@ -473,9 +487,130 @@ class WindowsInput:
         except Exception:
             pass
 
+    def get_clipboard(self):
+        try:
+            u, k = self.user32, ctypes.windll.kernel32
+            if not u.OpenClipboard(0):
+                return ""
+            try:
+                h_mem = u.GetClipboardData(13)
+                if not h_mem:
+                    return ""
+                p_mem = k.GlobalLock(h_mem)
+                if not p_mem:
+                    return ""
+                try:
+                    return ctypes.wstring_at(p_mem) or ""
+                finally:
+                    k.GlobalUnlock(h_mem)
+            finally:
+                u.CloseClipboard()
+        except Exception:
+            return ""
+
+    def release_all(self):
+        for btn in ("L", "R", "M"):
+            self.button(btn, False)
+
+    def _monitors(self):
+        mons = []
+        try:
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+            MonitorEnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(RECT), ctypes.c_void_p)
+            def cb(hm, hdc, lprc, data):
+                r = lprc.contents
+                mons.append((r.left, r.top, max(1, r.right - r.left), max(1, r.bottom - r.top)))
+                return 1
+            self.user32.EnumDisplayMonitors(0, 0, MonitorEnumProc(cb), 0)
+        except Exception:
+            pass
+        if not mons:
+            w = max(1, self.user32.GetSystemMetrics(0))
+            h = max(1, self.user32.GetSystemMetrics(1))
+            mons = [(0, 0, w, h)]
+        return mons
+
+    def _target_bounds(self, display=1):
+        mons = self._monitors()
+        if display == 0:
+            x0 = min(m[0] for m in mons)
+            y0 = min(m[1] for m in mons)
+            x1 = max(m[0] + m[2] for m in mons)
+            y1 = max(m[1] + m[3] for m in mons)
+            return (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+        idx = display - 1
+        return mons[idx] if 0 <= idx < len(mons) else mons[0]
+
+    def screen_count(self):
+        return max(1, len(self._monitors()))
+
+    def screen_resolution(self, display=1):
+        _, _, w, h = self._target_bounds(display)
+        return (w, h)
+
+    def move_abs(self, u, v, display=1):
+        bx, by, bw, bh = self._target_bounds(display)
+        u = max(0.0, min(1.0, float(u)))
+        v = max(0.0, min(1.0, float(v)))
+        tx = bx + int(round(u * max(1, bw - 1)))
+        ty = by + int(round(v * max(1, bh - 1)))
+        self.user32.SetCursorPos(tx, ty)
+
+    def click_abs(self, u, v, btn="L", display=1):
+        self.move_abs(u, v, display)
+        self.click(btn)
+
+    def capture_screen_jpeg(self, quality=55, max_dim=1280, display=1):
+        return capture_screen_jpeg_cross_platform(self._target_bounds(display), quality, max_dim)
+
+
+def _resize_and_encode_jpeg(img, quality, max_dim):
+    w, h = img.size
+    if w > max_dim or h > max_dim:
+        scale = min(float(max_dim) / w, float(max_dim) / h)
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=int(quality), optimize=False)
+    return buf.getvalue()
+
+
+def capture_screen_jpeg_cross_platform(bounds=None, quality=55, max_dim=1280):
+    try:
+        import mss
+        from PIL import Image
+        with mss.mss() as sct:
+            if bounds is not None:
+                mon = {"left": int(bounds[0]), "top": int(bounds[1]), "width": int(bounds[2]), "height": int(bounds[3])}
+            else:
+                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            raw = sct.grab(mon)
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            return _resize_and_encode_jpeg(img, quality, max_dim)
+    except Exception:
+        pass
+
+    try:
+        from PIL import ImageGrab
+        bbox = None if bounds is None else (bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3])
+        img = ImageGrab.grab(bbox=bbox, all_screens=True)
+        return _resize_and_encode_jpeg(img, quality, max_dim)
+    except Exception:
+        pass
+
+    if IS_MACOS and shutil.which("screencapture"):
+        try:
+            tmp = os.path.join("/tmp", "airglide_cap_%d.jpg" % threading.get_ident())
+            subprocess.run(["screencapture", "-x", "-t", "jpg", tmp], check=True, timeout=2)
+            with open(tmp, "rb") as f:
+                return f.read()
+        except Exception:
+            pass
+    return None
+
 
 class PynputInput:
-    """macOS / Linux back-end (pip install pynput)."""
+    """Full cross-platform macOS & Linux back-end (pip install pynput pillow mss)."""
 
     def __init__(self):
         from pynput import keyboard, mouse  # imported lazily: optional dependency
@@ -483,33 +618,219 @@ class PynputInput:
         self.k = keyboard.Controller()
         self.Button = mouse.Button
         self.Key = keyboard.Key
-        self.map = {"ENTER": self.Key.enter, "BACKSPACE": self.Key.backspace, "BKSP": self.Key.backspace,
-                    "TAB": self.Key.tab, "SPACE": self.Key.space, "ESC": self.Key.esc,
-                    "UP": self.Key.up, "DOWN": self.Key.down, "LEFT": self.Key.left,
-                    "RIGHT": self.Key.right, "HOME": self.Key.home, "END": self.Key.end,
-                    "PAGE_UP": self.Key.page_up, "PAGEUP": self.Key.page_up,
-                    "PAGE_DOWN": self.Key.page_down, "PAGEDOWN": self.Key.page_down,
-                    "DELETE": self.Key.delete}
+        self.map = {
+            "ENTER": self.Key.enter, "RETURN": self.Key.enter,
+            "BACKSPACE": self.Key.backspace, "BKSP": self.Key.backspace,
+            "TAB": self.Key.tab, "SPACE": self.Key.space,
+            "ESC": self.Key.esc, "ESCAPE": self.Key.esc,
+            "SHIFT": self.Key.shift, "CTRL": self.Key.ctrl, "CONTROL": self.Key.ctrl,
+            "ALT": self.Key.alt, "WIN": self.Key.cmd, "SUPER": self.Key.cmd,
+            "UP": self.Key.up, "DOWN": self.Key.down, "LEFT": self.Key.left, "RIGHT": self.Key.right,
+            "HOME": self.Key.home, "END": self.Key.end,
+            "PAGE_UP": self.Key.page_up, "PAGEUP": self.Key.page_up, "PGUP": self.Key.page_up,
+            "PAGE_DOWN": self.Key.page_down, "PAGEDOWN": self.Key.page_down, "PGDN": self.Key.page_down,
+            "DELETE": self.Key.delete, "DEL": self.Key.delete, "CAPSLOCK": self.Key.caps_lock,
+        }
+        for i in range(1, 13):
+            fk = getattr(self.Key, "f%d" % i, None)
+            if fk is not None:
+                self.map["F%d" % i] = fk
 
     def _btn(self, b):
         return {"L": self.Button.left, "R": self.Button.right, "M": self.Button.middle}.get(b, self.Button.left)
+
+    def _monitors(self):
+        try:
+            import mss
+            with mss.mss() as sct:
+                mons = [(m["left"], m["top"], m["width"], m["height"]) for m in sct.monitors[1:]]
+                if mons:
+                    return mons
+        except Exception:
+            pass
+        return [(0, 0, 1920, 1080)]
+
+    def _target_bounds(self, display=1):
+        mons = self._monitors()
+        if display == 0:
+            x0 = min(m[0] for m in mons)
+            y0 = min(m[1] for m in mons)
+            x1 = max(m[0] + m[2] for m in mons)
+            y1 = max(m[1] + m[3] for m in mons)
+            return (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+        idx = display - 1
+        return mons[idx] if 0 <= idx < len(mons) else mons[0]
+
+    def screen_count(self):
+        return max(1, len(self._monitors()))
+
+    def screen_resolution(self, display=1):
+        _, _, w, h = self._target_bounds(display)
+        return (w, h)
+
+    def capture_screen_jpeg(self, quality=55, max_dim=1280, display=1):
+        return capture_screen_jpeg_cross_platform(self._target_bounds(display), quality, max_dim)
 
     def move(self, dx, dy): self.m.move(int(dx), int(dy))
     def button(self, btn, down): (self.m.press if down else self.m.release)(self._btn(btn))
     def click(self, btn): self.m.click(self._btn(btn))
     def scroll(self, notches): self.m.scroll(0, int(notches))
 
+    def move_abs(self, u, v, display=1):
+        bx, by, bw, bh = self._target_bounds(display)
+        u = max(0.0, min(1.0, float(u)))
+        v = max(0.0, min(1.0, float(v)))
+        self.m.position = (bx + int(round(u * max(1, bw - 1))), by + int(round(v * max(1, bh - 1))))
+
+    def click_abs(self, u, v, btn="L", display=1):
+        self.move_abs(u, v, display)
+        self.click(btn)
+
+    def release_all(self):
+        for b in ("L", "R", "M"):
+            try: self.button(b, False)
+            except Exception: pass
+        for mod in (self.Key.shift, self.Key.ctrl, self.Key.alt, self.Key.cmd):
+            try: self.k.release(mod)
+            except Exception: pass
+
+    def _hotkey(self, *keys):
+        for k in keys:
+            self.k.press(k)
+        for k in reversed(keys):
+            self.k.release(k)
+
     def key(self, name):
-        k = self.map.get(name.upper().strip())
+        n = name.upper().strip()
+        k = self.map.get(n)
         if k is not None:
             self.k.press(k)
             self.k.release(k)
+        elif len(name.strip()) == 1:
+            ch = name.strip().lower()
+            self.k.press(ch)
+            self.k.release(ch)
 
     def text(self, text): self.k.type(text)
-    def action(self, act): pass
-    def display_jump(self, target="next"): pass
-    def tab_switch(self, direction): pass
-    def clipboard(self, b64): pass
+
+    def action(self, act):
+        a = act.upper().strip()
+        mod_main = self.Key.cmd if IS_MACOS else self.Key.ctrl
+        if a in ("MEDIA_PLAY_PAUSE",):
+            if hasattr(self.Key, "media_play_pause"): self._hotkey(self.Key.media_play_pause)
+        elif a == "MEDIA_NEXT":
+            if hasattr(self.Key, "media_next"): self._hotkey(self.Key.media_next)
+        elif a == "MEDIA_PREV":
+            if hasattr(self.Key, "media_previous"): self._hotkey(self.Key.media_previous)
+        elif a == "VOLUME_MUTE":
+            if hasattr(self.Key, "media_volume_mute"): self._hotkey(self.Key.media_volume_mute)
+        elif a == "VOLUME_UP":
+            if hasattr(self.Key, "media_volume_up"): self._hotkey(self.Key.media_volume_up)
+        elif a == "VOLUME_DOWN":
+            if hasattr(self.Key, "media_volume_down"): self._hotkey(self.Key.media_volume_down)
+        elif a in ("WIN_TAB",):
+            self._hotkey(self.Key.ctrl, self.Key.up) if IS_MACOS else self._hotkey(self.Key.cmd)
+        elif a in ("WIN_D", "DESKTOP"):
+            self._hotkey(self.Key.f11) if IS_MACOS else self._hotkey(self.Key.ctrl, self.Key.alt, "d")
+        elif a == "ALT_TAB":
+            self._hotkey(self.Key.cmd, self.Key.tab) if IS_MACOS else self._hotkey(self.Key.alt, self.Key.tab)
+        elif a == "CLOSE_APP":
+            self._hotkey(self.Key.cmd, "q") if IS_MACOS else self._hotkey(self.Key.alt, self.Key.f4)
+        elif a == "LOCK":
+            if IS_MACOS:
+                self._hotkey(self.Key.ctrl, self.Key.cmd, "q")
+            else:
+                for cmd in (["loginctl", "lock-session"], ["gnome-screensaver-command", "-l"]):
+                    if shutil.which(cmd[0]):
+                        subprocess.Popen(cmd); break
+        elif a == "SCREENSHOT":
+            if IS_MACOS: self._hotkey(self.Key.cmd, self.Key.shift, "4")
+            else: self._hotkey(self.Key.print_screen) if hasattr(self.Key, "print_screen") else None
+        elif a == "SLIDE_NEXT":
+            self.key("PAGE_DOWN")
+        elif a == "SLIDE_PREV":
+            self.key("PAGE_UP")
+        elif a == "SLIDE_START":
+            self.key("F5")
+        elif a == "SLIDE_END":
+            self.key("ESC")
+        elif a == "SLIDE_BLANK_B":
+            self.key("b")
+        elif a == "SLIDE_BLANK_W":
+            self.key("w")
+        elif a in ("ZOOM_IN",):
+            self.k.press(mod_main); self.scroll(1); self.k.release(mod_main)
+        elif a in ("ZOOM_OUT",):
+            self.k.press(mod_main); self.scroll(-1); self.k.release(mod_main)
+        elif a in ("BROWSER", "CHROME"):
+            import webbrowser
+            webbrowser.open("https://www.google.com")
+        elif a == "SPOTIFY":
+            opener = "open" if IS_MACOS else "xdg-open"
+            if shutil.which(opener):
+                subprocess.Popen([opener, "spotify:"])
+        elif a == "EXPLORER":
+            home = os.path.expanduser("~")
+            subprocess.Popen(["open" if IS_MACOS else "xdg-open", home])
+        elif a == "TERMINAL":
+            if IS_MACOS:
+                subprocess.Popen(["open", "-a", "Terminal"])
+            elif shutil.which("x-terminal-emulator"):
+                subprocess.Popen(["x-terminal-emulator"])
+        elif a.startswith("HOTKEY:"):
+            parts = [p.strip() for p in a[7:].replace("-", "+").split("+") if p.strip()]
+            keys = []
+            for p in parts:
+                up = p.upper()
+                if up in self.map:
+                    keys.append(self.map[up])
+                elif len(p) == 1:
+                    keys.append(p.lower())
+            if keys:
+                self._hotkey(*keys)
+
+    def display_jump(self, target="next"):
+        mons = self._monitors()
+        if len(mons) <= 1:
+            return
+        cx, cy = self.m.position
+        cur = 0
+        for i, (bx, by, bw, bh) in enumerate(mons):
+            if bx <= cx < bx + bw and by <= cy < by + bh:
+                cur = i
+                break
+        nxt = mons[(cur + 1) % len(mons)]
+        self.m.position = (nxt[0] + nxt[2] // 2, nxt[1] + nxt[3] // 2)
+
+    def tab_switch(self, direction):
+        if int(direction) > 0:
+            self._hotkey(self.Key.ctrl, self.Key.tab)
+        else:
+            self._hotkey(self.Key.ctrl, self.Key.shift, self.Key.tab)
+
+    def clipboard(self, b64):
+        try:
+            text = base64.b64decode(b64).decode("utf-8", "ignore")
+            if IS_MACOS and shutil.which("pbcopy"):
+                subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=False)
+            elif shutil.which("wl-copy"):
+                subprocess.run(["wl-copy"], input=text.encode("utf-8"), check=False)
+            elif shutil.which("xclip"):
+                subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"), check=False)
+        except Exception:
+            pass
+
+    def get_clipboard(self):
+        try:
+            if IS_MACOS and shutil.which("pbpaste"):
+                return subprocess.check_output(["pbpaste"], timeout=1).decode("utf-8", "ignore")
+            if shutil.which("wl-paste"):
+                return subprocess.check_output(["wl-paste"], timeout=1).decode("utf-8", "ignore")
+            if shutil.which("xclip"):
+                return subprocess.check_output(["xclip", "-o", "-selection", "clipboard"], timeout=1).decode("utf-8", "ignore")
+        except Exception:
+            pass
+        return ""
 
 
 def make_input_backend(dry_run=False):
@@ -526,10 +847,69 @@ def make_input_backend(dry_run=False):
 # --------------------------------------------------------------------------------------
 # Receiver engine
 # --------------------------------------------------------------------------------------
+def classify_app_context(name):
+    low = (name or "").lower()
+    if any(k in low for k in ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "safari", "arc")):
+        return "BROWSER"
+    if any(k in low for k in ("powerpnt", "powerpoint", "keynote", "soffice", "impress", "wps")):
+        return "SLIDES"
+    if any(k in low for k in ("vlc", "spotify", "wmplayer", "mpc-hc", "potplayer", "music", "quicktime")):
+        return "MEDIA"
+    if any(k in low for k in ("code", "pycharm", "idea", "studio", "devenv", "xcode", "sublime", "notepad++")):
+        return "EDITOR"
+    return "GENERAL"
+
+
+def get_platform_tag():
+    if IS_WINDOWS:
+        return "WIN"
+    if IS_MACOS:
+        return "MAC"
+    return "LINUX"
+
+
+def get_lan_mac():
+    try:
+        node = uuid.getnode()
+        if (node >> 40) & 1 == 0 and node != 0:
+            return "%012X" % node
+    except Exception:
+        pass
+    return ""
+
+
+def get_active_app_context():
+    try:
+        if IS_WINDOWS:
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+            if hwnd:
+                pid = ctypes.c_ulong()
+                ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                buf = ctypes.create_unicode_buffer(512)
+                n = ctypes.windll.user32.GetWindowTextW(hwnd, buf, 512)
+                title = buf.value if n > 0 else ""
+                ctx = classify_app_context(title)
+                if ctx != "GENERAL":
+                    return ctx
+        elif IS_MACOS:
+            out = subprocess.check_output(
+                ["osascript", "-e", 'tell application "System Events" to get name of first application process whose frontmost is true'],
+                stderr=subprocess.DEVNULL, timeout=0.3
+            ).decode("utf-8", "ignore").strip()
+            return classify_app_context(out)
+        else:
+            out = subprocess.check_output(["xdotool", "getactivewindow", "getwindowname"], stderr=subprocess.DEVNULL, timeout=0.3).decode("utf-8", "ignore").strip()
+            return classify_app_context(out)
+    except Exception:
+        pass
+    return "GENERAL"
+
+
 class ReceiverEngine:
     def __init__(self, backend, port=DEFAULT_PORT, log=print):
         self.backend = backend
         self.port = port
+        self.http_port = port + 1
         self.log = log
         self.host = sanitize_name(socket.gethostname())
         self.lock = ControllerLock()
@@ -537,8 +917,28 @@ class ReceiverEngine:
         self.blocked_packets = 0
         self.running = False
         self.sock = None
+        self.http_sock = None
         self._threads = []
         self._last_block_log = 0.0
+        self._outgoing_files = {}
+        self._bt_uploads = {}
+
+    def add_outgoing_file(self, path):
+        if path and os.path.isfile(path):
+            fid = uuid.uuid4().hex[:10]
+            self._outgoing_files[fid] = path
+            self.log("Queued file for phone: %s" % os.path.basename(path))
+            return fid
+        return ""
+
+    def get_outgoing_files_json(self):
+        items = []
+        for fid, path in list(self._outgoing_files.items()):
+            if not os.path.isfile(path):
+                self._outgoing_files.pop(fid, None)
+                continue
+            items.append({"id": fid, "name": os.path.basename(path), "size": os.path.getsize(path)})
+        return json.dumps(items)
 
     # ---- lifecycle ----
     def start(self):
@@ -548,24 +948,191 @@ class ReceiverEngine:
         sock.bind(("0.0.0.0", self.port))      # raises OSError if the port is already taken
         sock.settimeout(0.5)
         self.sock = sock
+        try:
+            hs = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            hs.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            hs.bind(("0.0.0.0", self.http_port))
+            hs.listen(16)
+            hs.settimeout(0.5)
+            self.http_sock = hs
+        except OSError as exc:
+            self.http_sock = None
+            self.log("File/Mirror TCP notice: %s" % exc)
         self.running = True
-        for target in (self._listen_loop, self._beacon_loop):
+        targets = [self._listen_loop, self._beacon_loop]
+        if self.http_sock is not None:
+            targets.append(self._http_accept_loop)
+        for target in targets:
             t = threading.Thread(target=target, daemon=True)
             t.start()
             self._threads.append(t)
-        self.log("Listening on UDP port %d  (laptop IP %s)" % (self.port, primary_ip()))
+        self.log("Listening on UDP %d / TCP %d  (laptop IP %s)" % (self.port, self.http_port, primary_ip()))
 
     def stop(self):
         if not self.running:
             return
         self.running = False
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        for s in (self.sock, self.http_sock):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
         self.sock = None
+        self.http_sock = None
         self._threads = []
         self.log("Receiver stopped.")
+
+    def _is_http_authorized(self, ip):
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        if ip in ("127.0.0.1", "::1"):
+            return True
+        return bool(self.lock.ip and self.lock.ip == ip and (time.time() - self.lock.last_seen) <= CONTROLLER_TIMEOUT * 3)
+
+    def _http_accept_loop(self):
+        while self.running and self.http_sock is not None:
+            try:
+                conn, addr = self.http_sock.accept()
+                threading.Thread(target=self._handle_http_client, args=(conn, addr), daemon=True).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    @staticmethod
+    def _parse_display_param(target):
+        if "?" not in target:
+            return 1
+        qs = target.split("?", 1)[1]
+        for pair in qs.split("&"):
+            if pair.lower().startswith("display="):
+                try:
+                    return int(pair.split("=", 1)[1])
+                except ValueError:
+                    pass
+        return 1
+
+    def _handle_http_client(self, conn, addr):
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.settimeout(30)
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf and len(buf) < 16384:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    return
+                buf.extend(chunk)
+            sep = buf.find(b"\r\n\r\n")
+            header_text = bytes(buf[:sep]).decode("utf-8", "ignore")
+            leftover = bytes(buf[sep + 4:])
+            lines = header_text.split("\r\n")
+            req_parts = lines[0].split(" ")
+            if len(req_parts) < 2:
+                return
+            method, target = req_parts[0].upper(), req_parts[1]
+            if not self._is_http_authorized(addr[0]):
+                conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+
+            if method == "GET" and target.lower().startswith("/screen/stream"):
+                disp = self._parse_display_param(target)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+                    b"Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n"
+                )
+                while self.running:
+                    t0 = time.time()
+                    frame = self.backend.capture_screen_jpeg(55, 1280, disp)
+                    if not frame:
+                        time.sleep(0.1)
+                        continue
+                    hdr = ("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame)).encode()
+                    conn.sendall(hdr + frame + b"\r\n")
+                    dt = time.time() - t0
+                    if dt < 0.024:
+                        time.sleep(0.024 - dt)
+                return
+
+            if method == "GET" and target.lower().startswith("/screen"):
+                disp = self._parse_display_param(target)
+                frame = self.backend.capture_screen_jpeg(60, 1280, disp)
+                if frame:
+                    hdr = ("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(frame)).encode()
+                    conn.sendall(hdr + frame)
+                else:
+                    conn.sendall(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+
+            if method == "GET" and target.lower().startswith("/clipboard"):
+                data = self.backend.get_clipboard().encode("utf-8", "ignore")
+                hdr = ("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(data)).encode()
+                conn.sendall(hdr + data)
+                return
+
+            if method == "GET" and target.lower().startswith("/outgoing/list"):
+                data = self.get_outgoing_files_json().encode("utf-8")
+                hdr = ("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(data)).encode()
+                conn.sendall(hdr + data)
+                return
+
+            if method == "GET" and target.lower().startswith("/outgoing/file?"):
+                qs = target.split("?", 1)[1]
+                fid = urllib.parse.unquote(qs.split("id=", 1)[1].split("&")[0]) if "id=" in qs else ""
+                path = self._outgoing_files.get(fid)
+                if not path or not os.path.isfile(path):
+                    conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    return
+                size = os.path.getsize(path)
+                hdr = ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % size).encode()
+                conn.sendall(hdr)
+                with open(path, "rb") as f:
+                    while True:
+                        blk = f.read(65536)
+                        if not blk:
+                            break
+                        conn.sendall(blk)
+                return
+
+            if method == "POST" and target.lower().startswith("/upload?"):
+                cl = -1
+                for ln in lines[1:]:
+                    if ln.lower().startswith("content-length:"):
+                        cl = int(ln.split(":", 1)[1].strip())
+                        break
+                if cl < 0:
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    return
+                raw_name = target.split("filename=", 1)[1].split("&")[0] if "filename=" in target else "upload.bin"
+                safe_name = os.path.basename(urllib.parse.unquote_plus(raw_name)).strip() or "AirGlide_Drop.bin"
+                drop_dir = os.path.join(os.path.expanduser("~"), "Downloads", "AirGlide_Drop")
+                os.makedirs(drop_dir, exist_ok=True)
+                dest = os.path.join(drop_dir, safe_name)
+                if os.path.exists(dest):
+                    stem, ext = os.path.splitext(safe_name)
+                    dest = os.path.join(drop_dir, "%s_%s%s" % (stem, uuid.uuid4().hex[:6], ext))
+                rem = cl
+                with open(dest, "wb") as f:
+                    if leftover:
+                        take = leftover[:rem]
+                        f.write(take)
+                        rem -= len(take)
+                    while rem > 0:
+                        part = conn.recv(min(65536, rem))
+                        if not part:
+                            raise EOFError("Truncated upload")
+                        f.write(part)
+                        rem -= len(part)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                self.log("Saved uploaded file: %s" % os.path.basename(dest))
+                return
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     # ---- loops ----
     def _listen_loop(self):
@@ -612,7 +1179,9 @@ class ReceiverEngine:
     def handle_datagram(self, text, addr, now=None):
         text = text.strip()
         if text.startswith("AIRGLIDE_DISCOVERY_PING"):
-            offer = "AIRGLIDE_SERVER_OFFER:%s:%s:%d" % (self.host, primary_ip(addr[0]), self.port)
+            offer = "AIRGLIDE_SERVER_OFFER:%s:%s:%d:O%s:M%s" % (
+                self.host, primary_ip(addr[0]), self.port, get_platform_tag(), get_lan_mac()
+            )
             self._reply(offer, addr)
             self.log("Discovery ping from %s answered" % addr[0])
             return
@@ -635,7 +1204,14 @@ class ReceiverEngine:
             if self.lock.name != pkt.name:
                 self.lock.name = pkt.name
                 self.log("Phone connected: %s (%s)" % (pkt.name, addr[0]))
-            self._reply("AIRGLIDE_ACK:%s:%d" % (self.host, self.port), addr)
+            rw, rh = self.backend.screen_resolution(1)
+            sc = self.backend.screen_count()
+            ctx = get_active_app_context()
+            self._reply(
+                "AIRGLIDE_ACK:%s:%d:100:1:0:0:%dx%d:S%d:C%s:O%s:M%s"
+                % (self.host, self.port, rw, rh, sc, ctx, get_platform_tag(), get_lan_mac()),
+                addr,
+            )
             return
 
         if pkt.cmd == "X":
@@ -679,12 +1255,14 @@ class ReceiverEngine:
             elif cmd == "J":
                 b.display_jump(p)
             elif cmd == "N":
-                u, v = p.split(",")
-                b.move_abs(float(u), float(v))
+                parts = p.split(",")
+                disp = int(parts[2]) if len(parts) >= 3 else 1
+                b.move_abs(float(parts[0]), float(parts[1]), disp)
             elif cmd == "O":
                 parts = p.split(",")
                 btn = parts[2] if len(parts) > 2 else "L"
-                b.click_abs(float(parts[0]), float(parts[1]), btn)
+                disp = int(parts[3]) if len(parts) >= 4 else 1
+                b.click_abs(float(parts[0]), float(parts[1]), btn, disp)
             elif cmd == "Q":
                 b.release_all()
             elif cmd == "B":
@@ -703,7 +1281,7 @@ class ReceiverEngine:
 # --------------------------------------------------------------------------------------
 def run_gui(engine, backend_name):
     import tkinter as tk
-    from tkinter import messagebox
+    from tkinter import filedialog, messagebox
 
     log_queue = queue.Queue()
     engine.log = lambda msg: log_queue.put("[%s] %s" % (time.strftime("%H:%M:%S"), msg))
@@ -776,9 +1354,25 @@ def run_gui(engine, backend_name):
             except OSError as exc:
                 messagebox.showerror("AirGlide", "Cannot listen on UDP port %d:\n%s" % (engine.port, exc))
 
+    def queue_files():
+        paths = filedialog.askopenfilenames(title="Select files to send to your phone")
+        for path in paths:
+            engine.add_outgoing_file(path)
+
+    def copy_pair_link():
+        ip = primary_ip()
+        link = "airglide://pair?ip=%s&port=%d&name=%s&os=%s&mac=%s" % (ip, engine.port, engine.host, get_platform_tag(), get_lan_mac())
+        root.clipboard_clear()
+        root.clipboard_append(link)
+        engine.log("Pair link copied to clipboard")
+
     toggle_btn.configure(command=toggle)
-    tk.Button(bottom, text="Disconnect Phone", relief="flat", bg="#2D1414", fg="#F87171", padx=10, pady=4,
-              font=("Segoe UI", 9, "bold"), command=engine.lock.release).pack(side="left", padx=8)
+    tk.Button(bottom, text="Send Files", relief="flat", bg="#0EA5E9", fg="#FFFFFF", padx=10, pady=4,
+              font=("Segoe UI", 9, "bold"), command=queue_files).pack(side="left", padx=6)
+    tk.Button(bottom, text="Copy Pair Link", relief="flat", bg="#6366F1", fg="#FFFFFF", padx=10, pady=4,
+              font=("Segoe UI", 9, "bold"), command=copy_pair_link).pack(side="left", padx=2)
+    tk.Button(bottom, text="Release Phone", relief="flat", bg="#2D1414", fg="#F87171", padx=10, pady=4,
+              font=("Segoe UI", 9, "bold"), command=engine.lock.release).pack(side="left", padx=6)
     tk.Button(bottom, text="Clear log", relief="flat", bg=card, fg="#A1A1AA", padx=10, pady=4,
               command=lambda: log_list.delete(0, tk.END)).pack(side="left")
 

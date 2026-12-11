@@ -1,8 +1,20 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+fun signingProp(name: String): String =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localProps.getProperty(name)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("Missing $name in environment or local.properties")
 
 android {
     namespace = "com.example"
@@ -12,16 +24,16 @@ android {
         applicationId = "com.airglide.remote"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     signingConfigs {
         create("release") {
             storeFile = file("keystore/airglide.jks")
-            storePassword = "airglide123"
-            keyAlias = "airglide"
-            keyPassword = "airglide123"
+            storePassword = signingProp("AIRGLIDE_STORE_PASSWORD")
+            keyAlias = signingProp("AIRGLIDE_KEY_ALIAS")
+            keyPassword = signingProp("AIRGLIDE_KEY_PASSWORD")
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
@@ -34,7 +46,8 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }

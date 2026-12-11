@@ -2,6 +2,7 @@ package com.example.network
 
 import android.content.Context
 import android.util.Log
+import com.example.model.DesktopOs
 import com.example.model.DiscoveredHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,13 +115,24 @@ class NetworkDiscoveryManager(
         if (parts.size < 4) return
 
         val hostName = parts[1].ifBlank { "Laptop" }
-        val port = parts.last().toIntOrNull() ?: DEFAULT_PORT
+        val port = parts.getOrNull(3)?.toIntOrNull() ?: DEFAULT_PORT
+        var os = DesktopOs.UNKNOWN
+        var mac = ""
+        for (i in 4 until parts.size) {
+            val token = parts[i]
+            when {
+                token.startsWith("O") -> os = DesktopOs.fromCode(token.substring(1))
+                token.startsWith("M") -> mac = token.substring(1).trim()
+            }
+        }
 
         val host = DiscoveredHost(
             hostName = hostName,
             ipAddress = senderIp,
             port = port,
-            lastSeenMs = System.currentTimeMillis()
+            lastSeenMs = System.currentTimeMillis(),
+            os = os,
+            macAddress = mac
         )
 
         val current = _discoveredHosts.value.toMutableList()

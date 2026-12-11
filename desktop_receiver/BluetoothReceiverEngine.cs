@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Ports;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,7 +33,9 @@ namespace AirGlideDesktop
 
         private StreamSocket? _activeSocket;
         private DataWriter? _writer;
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
         private CancellationTokenSource? _cts;
+        private bool _rfcommListenersStarted = false;
 
         public bool IsRunning { get; private set; } = false;
         public bool IsConnected { get; private set; } = false;
@@ -41,6 +45,17 @@ namespace AirGlideDesktop
         public event Action<string, string>? OnCommandReceived;
         public event Action<bool>? OnConnectionStateChanged;
 
+        public Func<string>? OnGetOutgoingListJson;
+        public Func<string, string?>? OnResolveOutgoingFilePath;
+
+        private sealed class PendingBtUpload
+        {
+            public string TempPath = "";
+            public string SafeName = "";
+            public FileStream? Stream;
+        }
+        private readonly ConcurrentDictionary<string, PendingBtUpload> _btUploads = new();
+
         public async Task StartAsync()
         {
             if (IsRunning) return;
@@ -49,6 +64,27 @@ namespace AirGlideDesktop
             bool anyListenerStarted = false;
 
             // 1. Start Dedicated AirGlide RFCOMM Listener
+            anyListenerStarted = await TryStartRfcommListenersAsync();
+
+            // 3. Scan and start listening on Bluetooth Virtual Serial COM ports (if available)
+            StartSerialPortsMonitor();
+
+            IsRunning = anyListenerStarted || _serialPorts.Count > 0;
+            if (IsRunning)
+            {
+                OnLog?.Invoke("Bluetooth receiver ready for phone connection.");
+            }
+            else
+            {
+                OnLog?.Invoke("Bluetooth notice: No Bluetooth radio detected or Bluetooth is turned off (will retry automatically).");
+            }
+        }
+
+        private async Task<bool> TryStartRfcommListenersAsync()
+        {
+            if (_rfcommListenersStarted && _providers.Count > 0) return true;
+            bool started = false;
+
             try
             {
                 var airglideProvider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(AirGlideUuid));
@@ -65,7 +101,7 @@ namespace AirGlideDesktop
 
                 _providers.Add(airglideProvider);
                 _listeners.Add(airglideListener);
-                anyListenerStarted = true;
+                started = true;
                 OnLog?.Invoke("AirGlide direct Bluetooth RFCOMM listener active.");
             }
             catch (Exception ex)
@@ -73,7 +109,6 @@ namespace AirGlideDesktop
                 OnLog?.Invoke($"Notice: Direct BT RFCOMM: {ex.Message}");
             }
 
-            // 2. Start Standard SPP RFCOMM Listener
             try
             {
                 var sppProvider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(SppUuid));
@@ -90,7 +125,7 @@ namespace AirGlideDesktop
 
                 _providers.Add(sppProvider);
                 _listeners.Add(sppListener);
-                anyListenerStarted = true;
+                started = true;
                 OnLog?.Invoke("Standard Bluetooth SPP RFCOMM listener active.");
             }
             catch (Exception ex)
@@ -98,18 +133,12 @@ namespace AirGlideDesktop
                 OnLog?.Invoke($"Notice: Standard SPP RFCOMM: {ex.Message}");
             }
 
-            // 3. Scan and start listening on Bluetooth Virtual Serial COM ports (if available)
-            StartSerialPortsMonitor();
-
-            IsRunning = anyListenerStarted || _serialPorts.Count > 0;
-            if (IsRunning)
+            if (started)
             {
-                OnLog?.Invoke("Bluetooth receiver ready for phone connection.");
+                _rfcommListenersStarted = true;
+                IsRunning = true;
             }
-            else
-            {
-                OnLog?.Invoke("Bluetooth notice: No Bluetooth radio detected or Bluetooth is turned off.");
-            }
+            return started;
         }
 
         private static void SetSdpServiceName(RfcommServiceProvider provider, string serviceName)
@@ -129,58 +158,57 @@ namespace AirGlideDesktop
 
         private async void OnSocketConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
         {
+            var clientSocket = args.Socket;
             try
             {
-                _activeSocket = args.Socket;
-                _writer = new DataWriter(_activeSocket.OutputStream);
+                var prior = _activeSocket;
+                if (prior != null && !ReferenceEquals(prior, clientSocket))
+                {
+                    DisconnectClient(prior);
+                }
 
-                string remoteHost = args.Socket.Information.RemoteHostName?.DisplayName ?? "Bluetooth Device";
+                _activeSocket = clientSocket;
+                _writer = new DataWriter(clientSocket.OutputStream)
+                {
+                    UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8
+                };
+
+                string remoteHost = clientSocket.Information.RemoteHostName?.DisplayName ?? "Bluetooth Device";
                 ConnectedDeviceName = remoteHost;
                 IsConnected = true;
                 OnConnectionStateChanged?.Invoke(true);
                 OnLog?.Invoke($"Bluetooth phone connected: {remoteHost}");
 
-                using var reader = new DataReader(_activeSocket.InputStream)
+                using var reader = new DataReader(clientSocket.InputStream)
                 {
                     InputStreamOptions = InputStreamOptions.Partial
                 };
 
-                var sb = new StringBuilder();
+                using var lineBuffer = new MemoryStream();
 
-                while (_cts?.IsCancellationRequested != true)
+                while (_cts?.IsCancellationRequested != true && ReferenceEquals(_activeSocket, clientSocket))
                 {
-                    uint bytesLoaded = await reader.LoadAsync(1024);
+                    uint bytesLoaded = await reader.LoadAsync(4096);
                     if (bytesLoaded == 0) break; // Client disconnected
 
-                    string chunk = reader.ReadString(bytesLoaded);
-                    sb.Append(chunk);
-
-                    // Extract and dispatch all lines
-                    while (true)
+                    byte[] chunk = new byte[bytesLoaded];
+                    reader.ReadBytes(chunk);
+                    for (int i = 0; i < chunk.Length; i++)
                     {
-                        string buffer = sb.ToString();
-                        int newlineIndex = buffer.IndexOf('\n');
-                        if (newlineIndex < 0) break;
-
-                        string line = buffer.Substring(0, newlineIndex).Trim();
-                        sb.Remove(0, newlineIndex + 1);
-
-                        if (!string.IsNullOrEmpty(line))
+                        byte b = chunk[i];
+                        if (b == (byte)'\n')
                         {
-                            OnCommandReceived?.Invoke(line, ConnectedDeviceName);
-
-                            // Reply to presence handshake
-                            if (line.StartsWith("P:", StringComparison.Ordinal) && _writer != null)
+                            string line = Encoding.UTF8.GetString(lineBuffer.ToArray()).Trim();
+                            lineBuffer.SetLength(0);
+                            if (!string.IsNullOrEmpty(line))
                             {
-                                try
-                                {
-                                    var telem = NativeInput.GetLaptopTelemetry();
-                                    var res = NativeInput.GetScreenResolution();
-                                    _writer.WriteString($"AIRGLIDE_ACK:Bluetooth:5055:{telem.batPct}:{(telem.isCharging ? 1 : 0)}:{telem.cpuPct}:{telem.ramPct}:{res.width}x{res.height}\n");
-                                    await _writer.StoreAsync();
-                                }
-                                catch { }
+                                OnCommandReceived?.Invoke(line, ConnectedDeviceName);
+                                _ = DispatchBluetoothControlAsync(line, SendLineAsync);
                             }
+                        }
+                        else if (b != (byte)'\r')
+                        {
+                            lineBuffer.WriteByte(b);
                         }
                     }
                 }
@@ -191,18 +219,24 @@ namespace AirGlideDesktop
             }
             finally
             {
-                DisconnectClient();
+                DisconnectClient(clientSocket);
             }
         }
 
         private void StartSerialPortsMonitor()
         {
+            CancellationToken token = _cts?.Token ?? CancellationToken.None;
             Task.Run(async () =>
             {
-                while (_cts?.IsCancellationRequested != true)
+                while (!token.IsCancellationRequested)
                 {
                     try
                     {
+                        if (!_rfcommListenersStarted)
+                        {
+                            await TryStartRfcommListenersAsync();
+                        }
+
                         string[] portNames = SerialPort.GetPortNames();
                         foreach (string port in portNames)
                         {
@@ -215,9 +249,10 @@ namespace AirGlideDesktop
                     }
                     catch { }
 
-                    await Task.Delay(5000);
+                    try { await Task.Delay(5000, token); }
+                    catch (OperationCanceledException) { break; }
                 }
-            });
+            }, token);
         }
 
         private void TryOpenSerialPort(string portName)
@@ -249,13 +284,14 @@ namespace AirGlideDesktop
                                 }
 
                                 OnCommandReceived?.Invoke(line, portName);
-
-                                if (line.StartsWith("P:", StringComparison.Ordinal))
+                                _ = DispatchBluetoothControlAsync(line, msg =>
                                 {
-                                    var telem = NativeInput.GetLaptopTelemetry();
-                                    var res = NativeInput.GetScreenResolution();
-                                    sp.WriteLine($"AIRGLIDE_ACK:Bluetooth:5055:{telem.batPct}:{(telem.isCharging ? 1 : 0)}:{telem.cpuPct}:{telem.ramPct}:{res.width}x{res.height}");
-                                }
+                                    lock (_serialWriteLock)
+                                    {
+                                        if (sp.IsOpen) sp.Write(msg);
+                                    }
+                                    return Task.CompletedTask;
+                                });
                             }
                         }
                     }
@@ -272,8 +308,153 @@ namespace AirGlideDesktop
             }
         }
 
-        public void DisconnectClient()
+        private readonly object _serialWriteLock = new();
+
+        private async Task DispatchBluetoothControlAsync(string line, Func<string, Task> sendLine)
         {
+            try
+            {
+                if (line.StartsWith("P:", StringComparison.Ordinal))
+                {
+                    var telem = NativeInput.GetLaptopTelemetry();
+                    var res = NativeInput.GetScreenResolution();
+                    int displays = NativeInput.GetDisplayCount();
+                    string ctx = NativeInput.GetActiveAppContext();
+                    string mac = UdpReceiverEngine.GetActiveLanMac();
+                    await sendLine($"AIRGLIDE_ACK:Bluetooth:5055:{telem.batPct}:{(telem.isCharging ? 1 : 0)}:{telem.cpuPct}:{telem.ramPct}:{res.width}x{res.height}:S{displays}:C{ctx}:OWIN:M{mac}\n");
+                }
+                else if (line.StartsWith("F:", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(':');
+                    int displayIndex = (parts.Length >= 2 && int.TryParse(parts[1], out int d)) ? d : 1;
+                    byte[]? frame = NativeInput.CaptureScreenJpeg(38, 720, displayIndex);
+                    if (frame != null && frame.Length > 0)
+                    {
+                        await sendLine($"AIRGLIDE_FRAME:{Convert.ToBase64String(frame)}\n");
+                    }
+                }
+                else if (line.StartsWith("CGET:", StringComparison.Ordinal))
+                {
+                    string text = NativeInput.GetClipboard();
+                    string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+                    await sendLine($"AIRGLIDE_CLIPBOARD:{b64}\n");
+                }
+                else if (line.StartsWith("BGET_LIST:", StringComparison.Ordinal))
+                {
+                    string json = OnGetOutgoingListJson?.Invoke() ?? "[]";
+                    string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+                    await sendLine($"AIRGLIDE_OUTBOX:{b64}\n");
+                }
+                else if (line.StartsWith("BGET_FILE:", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(':');
+                    if (parts.Length < 2) return;
+                    string id = parts[1].Trim();
+                    string? path = OnResolveOutgoingFilePath?.Invoke(id);
+                    if (path == null || !File.Exists(path))
+                    {
+                        await sendLine($"AIRGLIDE_OFILE_ERR:{id}\n");
+                        return;
+                    }
+                    var fi = new FileInfo(path);
+                    string b64Name = Convert.ToBase64String(Encoding.UTF8.GetBytes(fi.Name));
+                    await sendLine($"AIRGLIDE_OFILE_START:{id}:{b64Name}:{fi.Length}\n");
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    byte[] buf = new byte[12288];
+                    int read;
+                    while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        await sendLine($"AIRGLIDE_OFILE_CHUNK:{id}:{Convert.ToBase64String(buf, 0, read)}\n");
+                    }
+                    await sendLine($"AIRGLIDE_OFILE_END:{id}\n");
+                }
+                else if (line.StartsWith("BFILE_START:", StringComparison.Ordinal))
+                {
+                    // BFILE_START:<id>:<b64Name>:<devId>
+                    string[] parts = line.Split(':');
+                    if (parts.Length < 3) return;
+                    string id = parts[1].Trim();
+                    string decodedName = Encoding.UTF8.GetString(Convert.FromBase64String(parts[2]));
+                    string safeName = Path.GetFileName(decodedName);
+                    if (string.IsNullOrWhiteSpace(safeName) || safeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        safeName = $"AirGlide_BT_{DateTime.Now:yyyyMMdd_HHmmss}.bin";
+                    string dropDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "AirGlide_Drop");
+                    Directory.CreateDirectory(dropDir);
+                    string tempPath = Path.Combine(dropDir, Guid.NewGuid().ToString("N") + ".partial");
+                    _btUploads[id] = new PendingBtUpload
+                    {
+                        TempPath = tempPath,
+                        SafeName = safeName,
+                        Stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write)
+                    };
+                }
+                else if (line.StartsWith("BFILE_CHUNK:", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(':');
+                    if (parts.Length >= 3 && _btUploads.TryGetValue(parts[1].Trim(), out var upload) && upload.Stream != null)
+                    {
+                        byte[] chunk = Convert.FromBase64String(parts[2]);
+                        upload.Stream.Write(chunk, 0, chunk.Length);
+                    }
+                }
+                else if (line.StartsWith("BFILE_END:", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(':');
+                    if (parts.Length < 2) return;
+                    string id = parts[1].Trim();
+                    if (_btUploads.TryRemove(id, out var upload))
+                    {
+                        try
+                        {
+                            upload.Stream?.Dispose();
+                            string dropDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "AirGlide_Drop");
+                            string dest = Path.Combine(dropDir, upload.SafeName);
+                            while (true)
+                            {
+                                try { File.Move(upload.TempPath, dest, false); break; }
+                                catch (IOException) when (File.Exists(dest))
+                                {
+                                    dest = Path.Combine(dropDir, Path.GetFileNameWithoutExtension(upload.SafeName) + "_" + Guid.NewGuid().ToString("N")[..6] + Path.GetExtension(upload.SafeName));
+                                }
+                            }
+                            OnLog?.Invoke($"Bluetooth file saved to Downloads/AirGlide_Drop/{Path.GetFileName(dest)}");
+                            await sendLine($"AIRGLIDE_BFILE_OK:{id}\n");
+                        }
+                        catch (Exception ex)
+                        {
+                            try { upload.Stream?.Dispose(); } catch { }
+                            try { if (File.Exists(upload.TempPath)) File.Delete(upload.TempPath); } catch { }
+                            OnLog?.Invoke($"Bluetooth file save error: {ex.Message}");
+                            await sendLine($"AIRGLIDE_BFILE_ERR:{id}\n");
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private async Task SendLineAsync(string line)
+        {
+            await _writeLock.WaitAsync();
+            try
+            {
+                if (_writer == null) return;
+                _writer.WriteString(line);
+                await _writer.StoreAsync();
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }
+
+        public void DisconnectClient(StreamSocket? targetSocket = null)
+        {
+            if (targetSocket != null && !ReferenceEquals(_activeSocket, targetSocket))
+            {
+                try { targetSocket.Dispose(); } catch { }
+                return;
+            }
             try { _writer?.DetachStream(); } catch { }
             try { _activeSocket?.Dispose(); } catch { }
             _writer = null;
@@ -285,7 +466,10 @@ namespace AirGlideDesktop
 
         public void Stop()
         {
-            _cts?.Cancel();
+            _rfcommListenersStarted = false;
+            try { _cts?.Cancel(); } catch { }
+            try { _cts?.Dispose(); } catch { }
+            _cts = null;
             DisconnectClient();
 
             foreach (var sp in _serialPorts)

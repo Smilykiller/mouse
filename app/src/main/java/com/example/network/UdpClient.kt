@@ -118,29 +118,7 @@ class UdpClient(
                     val fromTarget = packet.address?.hostAddress == targetAddress?.hostAddress
                     if (fromTarget && msg.startsWith("AIRGLIDE_ACK")) {
                         lastAckMs = System.currentTimeMillis()
-                        val parts = msg.split(":")
-                        if (parts.size >= 7) {
-                            val bat = parts[3].toIntOrNull() ?: 100
-                            val isChg = parts[4] == "1"
-                            val cpu = parts[5].toIntOrNull() ?: 0
-                            val ram = parts[6].toIntOrNull() ?: 0
-                            var screenW = 1920
-                            var screenH = 1080
-                            if (parts.size >= 8) {
-                                val dims = parts[7].split("x")
-                                screenW = dims[0].toIntOrNull() ?: 1920
-                                screenH = dims.getOrNull(1)?.toIntOrNull() ?: 1080
-                            }
-                            _telemetry.value = com.example.model.LaptopTelemetry(
-                                batteryPct = bat,
-                                isCharging = isChg,
-                                cpuPct = cpu,
-                                ramPct = ram,
-                                screenWidth = screenW,
-                                screenHeight = screenH,
-                                lastUpdatedMs = System.currentTimeMillis()
-                            )
-                        }
+                        NetworkUtils.parseTelemetryAck(msg)?.let { _telemetry.value = it }
                     }
                 } catch (_: SocketTimeoutException) {
                     // normal: nothing received within 1 s
@@ -161,7 +139,7 @@ class UdpClient(
         scope.launch(Dispatchers.IO) {
             try {
                 val cleanIp = hostIp.trim()
-                if (cleanIp.isEmpty()) {
+                if (cleanIp.isEmpty() || !NetworkUtils.isPrivateLocalIp(cleanIp)) {
                     clearTarget()
                     return@launch
                 }

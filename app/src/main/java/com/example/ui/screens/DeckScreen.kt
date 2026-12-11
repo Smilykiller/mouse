@@ -8,11 +8,13 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CustomMacroTile
@@ -105,6 +109,8 @@ fun DeckScreen(
     onBlankW: () -> Unit = {},
     onToggleLaserPointer: (Boolean) -> Unit = {},
     onGamepadButton: (String) -> Unit = {},
+    onSelectGamepadPreset: (String) -> Unit = {},
+    onBindGamepadButton: (String, String) -> Unit = { _, _ -> },
     // Media callbacks
     onMediaPlayPause: () -> Unit = {},
     onMediaNext: () -> Unit = {},
@@ -145,7 +151,9 @@ fun DeckScreen(
             GamepadScreen(
                 state = state,
                 onBack = { onSetSubTab("DECK") },
-                onButtonPress = onGamepadButton
+                onButtonPress = onGamepadButton,
+                onSelectPreset = onSelectGamepadPreset,
+                onBindButton = onBindGamepadButton
             )
             return
         }
@@ -176,177 +184,48 @@ fun DeckScreen(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // --- Top Header ---
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF8B5CF6).copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Dashboard,
-                    contentDescription = null,
-                    tint = Color(0xFFA78BFA),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Deck & Productivity",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WhitePrimary
-                )
-                Text(
-                    text = "Stream deck, presentation, gamepad & media",
-                    fontSize = 12.sp,
-                    color = GraySecondary
-                )
-            }
-        }
-
-        // --- Sub-Mode Selector Tabs ---
+        com.example.ui.components.PageHeading("Tools", "Choose Presentation, Gamepad or Media for dedicated controls. Expand a category for display controls, scrolling, shortcuts or your own macros.")        // --- Sub-Mode Selector Tabs ---
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            DeckSubModePill("🎛️ Deck", state.deckActiveSubTab == "DECK", Modifier.weight(1f)) { onSetSubTab("DECK") }
-            DeckSubModePill("📽️ Presenter", state.deckActiveSubTab == "PRESENT", Modifier.weight(1.1f)) { onSetSubTab("PRESENT") }
-            DeckSubModePill("🎮 Gamepad", state.deckActiveSubTab == "GAMEPAD", Modifier.weight(1f)) { onSetSubTab("GAMEPAD") }
-            DeckSubModePill("🎵 Media", state.deckActiveSubTab == "MEDIA", Modifier.weight(1f)) { onSetSubTab("MEDIA") }
+            DeckSubModePill("Shortcuts", state.deckActiveSubTab == "DECK", Modifier.weight(1f)) { onSetSubTab("DECK") }
+            DeckSubModePill("Present", state.deckActiveSubTab == "PRESENT", Modifier.weight(1.1f)) { onSetSubTab("PRESENT") }
+            DeckSubModePill("Gamepad", state.deckActiveSubTab == "GAMEPAD", Modifier.weight(1f)) { onSetSubTab("GAMEPAD") }
+            DeckSubModePill("Media", state.deckActiveSubTab == "MEDIA", Modifier.weight(1f)) { onSetSubTab("MEDIA") }
         }
 
+        com.example.ui.components.SectionCard("Displays & mirroring", "Screen access and display selection") {
         // ==============================================================
-        // 1. MULTI-MONITOR DISPLAY JUMP
+        // 1. MULTI-MONITOR DISPLAY JUMP & SCREEN MIRRORING
         // ==============================================================
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = CardDark,
-            border = BorderStroke(1.dp, BorderDark),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0284C7).copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DesktopWindows,
-                            contentDescription = null,
-                            tint = Color(0xFF38BDF8),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Multi-Monitor Snap",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WhitePrimary
-                        )
-                        Text(
-                            text = "Snap cursor instantly across displays",
-                            fontSize = 11.5.sp,
-                            color = GraySecondary
-                        )
-                    }
-                }
+        DisplayControlCard(
+            title = "Multi-Monitor Snap",
+            subtitle = "Snap cursor instantly across displays",
+            actionLabel = "Snap ➔",
+            iconTintBg = Color(0xFF0284C7).copy(alpha = 0.2f),
+            leadingContent = {
+                Icon(
+                    imageVector = Icons.Default.DesktopWindows,
+                    contentDescription = null,
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier.size(20.dp)
+                )
+            },
+            onClick = onJumpDisplay
+        )
 
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF0284C7),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onJumpDisplay() }
-                ) {
-                    Text(
-                        text = "Snap ➔",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
-                }
-            }
+        DisplayControlCard(
+            title = "Screen Mirror & Digitizer",
+            subtitle = "Full-screen landscape mirror & coordinate map",
+            actionLabel = "Open ➔",
+            iconTintBg = Color(0xFF38BDF8).copy(alpha = 0.2f),
+            leadingContent = { Text("🎯", fontSize = 18.sp) },
+            onClick = onOpenScreenDigitizer
+        )
+
         }
-
-        // ==============================================================
-        // 1.5. SCREEN MIRROR & DIGITIZER (LANDSCAPE)
-        // ==============================================================
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = CardDark,
-            border = BorderStroke(1.dp, BorderDark),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF38BDF8).copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("🎯", fontSize = 18.sp)
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Screen Mirror & Digitizer",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WhitePrimary
-                        )
-                        Text(
-                            text = "Full-screen landscape mirror & coordinate map",
-                            fontSize = 11.5.sp,
-                            color = GraySecondary
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF0284C7),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onOpenScreenDigitizer() }
-                ) {
-                    Text(
-                        text = "Open ➔",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
-                }
-            }
-        }
-
+        com.example.ui.components.SectionCard("Browser & scrolling", "Tabs and automatic scrolling") {
         // ==============================================================
         // 2. BROWSER TAB ROTARY WHEEL
         // ==============================================================
@@ -462,52 +341,52 @@ fun DeckScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { onSetAutoScrollSpeed(1.0f) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.autoScrollSpeed == 1.0f) Color(0xFF0284C7) else DarkSurface
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Slow (1x)", fontSize = 11.sp)
-                    }
+                    AutoScrollSpeedButton(
+                        label = "Slow (1x)",
+                        isSelected = state.isAutoScrolling && state.autoScrollSpeed == 1.0f,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetAutoScrollSpeed(1.0f) }
+                    )
+                    AutoScrollSpeedButton(
+                        label = "Med (2x)",
+                        isSelected = state.isAutoScrolling && state.autoScrollSpeed == 2.5f,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetAutoScrollSpeed(2.5f) }
+                    )
+                    AutoScrollSpeedButton(
+                        label = "Fast (3x)",
+                        isSelected = state.isAutoScrolling && state.autoScrollSpeed == 5.0f,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetAutoScrollSpeed(5.0f) }
+                    )
 
                     Button(
-                        onClick = { onSetAutoScrollSpeed(2.5f) },
+                        onClick = onStopAutoScroll,
+                        enabled = state.isAutoScrolling,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.autoScrollSpeed == 2.5f) Color(0xFF0284C7) else DarkSurface
+                            containerColor = Color(0xFFEF4444),
+                            contentColor = Color.White,
+                            disabledContainerColor = DarkSurface,
+                            disabledContentColor = GrayMuted
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.isAutoScrolling) Color(0xFFF87171) else BorderDark
                         ),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .width(46.dp)
+                            .height(42.dp)
                     ) {
-                        Text("Med (2x)", fontSize = 11.sp)
-                    }
-
-                    Button(
-                        onClick = { onSetAutoScrollSpeed(5.0f) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.autoScrollSpeed == 5.0f) Color(0xFF0284C7) else DarkSurface
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Fast (3x)", fontSize = 11.sp)
-                    }
-
-                    if (state.isAutoScrolling) {
-                        Button(
-                            onClick = onStopAutoScroll,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop", modifier = Modifier.size(16.dp))
-                        }
+                        Icon(Icons.Default.Stop, contentDescription = "Stop", modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
 
+        }
+        com.example.ui.components.SectionCard("Custom shortcuts", "Create and run your macros") {
         // ==============================================================
         // 4. USER CUSTOM MACRO TILES
         // ==============================================================
@@ -516,7 +395,10 @@ fun DeckScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            ) {
                 Icon(Icons.Default.Bolt, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("CUSTOM MACROS", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = GrayMuted, letterSpacing = 1.sp)
@@ -535,7 +417,7 @@ fun DeckScreen(
                 ) {
                     Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add Tile", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Add Tile", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -561,6 +443,8 @@ fun DeckScreen(
             }
         }
 
+        }
+        com.example.ui.components.SectionCard("Apps & system", "Launch apps and control windows") {
         // ==============================================================
         // 5. STANDARD STREAM DECK GRID
         // ==============================================================
@@ -627,32 +511,67 @@ fun DeckScreen(
                     // Zoom Out Button
                     Button(
                         onClick = { onTriggerAction("MAGNIFIER_OUT") },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElevatedSurface,
+                            contentColor = Color(0xFF38BDF8)
+                        ),
                         border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier.weight(1f).height(44.dp)
                     ) {
-                        Text("🔍 Zoom -", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                        Text(
+                            text = "🔍 Zoom -",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF38BDF8),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     // Zoom In Button
                     Button(
                         onClick = { onTriggerAction("MAGNIFIER_IN") },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF0284C7),
+                            contentColor = Color.White
+                        ),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier.weight(1f).height(44.dp)
                     ) {
-                        Text("🔍 Zoom +", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = "🔍 Zoom +",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     // Reset / Exit Magnifier Button
                     Button(
                         onClick = { onTriggerAction("MAGNIFIER_CLOSE") },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF334155),
+                            contentColor = Color.White
+                        ),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.height(44.dp)
                     ) {
-                        Text("✕ Reset", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = "✕ Reset",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -673,6 +592,111 @@ fun DeckScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/** Shared action card used in Displays & mirroring so text never squeezes the trailing button. */
+@Composable
+private fun DisplayControlCard(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    iconTintBg: Color,
+    leadingContent: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, BorderDark),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(end = 12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(iconTintBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    leadingContent()
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WhitePrimary
+                    )
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.5.sp,
+                        color = GraySecondary
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF0284C7),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onClick() }
+            ) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Fixed-size speed button for the auto-scroller with high-contrast white text and stable shape. */
+@Composable
+private fun AutoScrollSpeedButton(
+    label: String,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isSelected) Color(0xFF0284C7) else DarkSurface,
+            contentColor = Color.White
+        ),
+        border = BorderStroke(1.dp, if (isSelected) Color(0xFF38BDF8) else BorderDark),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+        modifier = modifier.height(42.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -692,7 +716,7 @@ private fun DeckSubModePill(
             .clickable { onClick() }
     ) {
         Box(
-            modifier = Modifier.padding(vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -700,7 +724,9 @@ private fun DeckSubModePill(
                 fontSize = 11.5.sp,
                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
                 color = if (isSelected) Color.White else GraySecondary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -718,21 +744,39 @@ private fun CustomDeckButton(
         color = CardDark,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
         modifier = modifier
-            .height(72.dp)
+            .heightIn(min = 82.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable { onClick() }
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(6.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(Icons.Default.Bolt, null, tint = accent, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(tile.title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WhitePrimary, maxLines = 1)
-            Text(tile.subtitle, fontSize = 9.sp, color = GraySecondary, maxLines = 1)
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = tile.title,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = WhitePrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (tile.subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tile.subtitle,
+                    fontSize = 9.sp,
+                    color = GraySecondary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -762,14 +806,14 @@ private fun DeckActionButton(
         color = CardDark,
         border = BorderStroke(1.dp, BorderDark),
         modifier = modifier
-            .height(72.dp)
+            .heightIn(min = 80.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable { onClick() }
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(6.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -777,15 +821,18 @@ private fun DeckActionButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = accentColor,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
-            Spacer(modifier = Modifier.height(5.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = label,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = WhitePrimary,
-                maxLines = 1
+                textAlign = TextAlign.Center,
+                lineHeight = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -1,79 +1,124 @@
 package com.example.ui.theme
 
-import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import com.example.model.ConnectionMode
+import com.example.model.MousePadTheme
 
-private val MonochromeDarkColorScheme = darkColorScheme(
-    primary = WhitePrimary,
-    onPrimary = TrueBlack,
-    primaryContainer = ElevatedSurface,
-    onPrimaryContainer = WhitePrimary,
-    secondary = GraySecondary,
-    onSecondary = TrueBlack,
-    secondaryContainer = CardDark,
-    onSecondaryContainer = WhitePrimary,
-    tertiary = WhitePrimary,
-    onTertiary = TrueBlack,
-    background = TrueBlack,
-    onBackground = WhitePrimary,
-    surface = DarkSurface,
-    onSurface = WhitePrimary,
-    surfaceVariant = CardDark,
-    onSurfaceVariant = GraySecondary,
-    outline = BorderDark,
-    outlineVariant = BorderHighlight,
-    error = DotRedMild,
-    onError = WhitePrimary
+@Immutable
+data class KineticChroma(
+    val primaryAccent: Color = MintWiFi,
+    val secondaryAccent: Color = SkyWiFi,
+    val badgeBg: Color = Color(0xFF0F2924),
+    val statusDot: Color = MintWiFi
 )
 
-private val MonochromeLightColorScheme = lightColorScheme(
-    primary = TrueBlack,
-    onPrimary = WhitePrimary,
-    primaryContainer = Color(0xFFE4E4E7),
-    onPrimaryContainer = TrueBlack,
-    secondary = Color(0xFF52525B),
-    onSecondary = WhitePrimary,
-    secondaryContainer = Color(0xFFF4F4F5),
-    onSecondaryContainer = TrueBlack,
-    tertiary = TrueBlack,
-    onTertiary = WhitePrimary,
-    background = LightBg,
-    onBackground = LightTextPrimary,
-    surface = LightSurf,
-    onSurface = LightTextPrimary,
-    surfaceVariant = Color(0xFFE4E4E7),
-    onSurfaceVariant = LightTextSecondary,
-    outline = LightBorderColor,
-    outlineVariant = Color(0xFFD4D4D8),
-    error = DotRedMild,
-    onError = WhitePrimary
-)
+val LocalKineticChroma = compositionLocalOf { KineticChroma() }
+
+private fun targetChroma(
+    mode: ConnectionMode,
+    isLive: Boolean,
+    isDragOrMirror: Boolean,
+    padTheme: MousePadTheme
+): KineticChroma {
+    if (isDragOrMirror) {
+        return KineticChroma(
+            primaryAccent = CoralActive,
+            secondaryAccent = AmberWarn,
+            badgeBg = Color(0xFF2B131D),
+            statusDot = CoralActive
+        )
+    }
+    if (mode == ConnectionMode.BLUETOOTH) {
+        return KineticChroma(
+            primaryAccent = CobaltBluetooth,
+            secondaryAccent = IrisBluetooth,
+            badgeBg = Color(0xFF131B33),
+            statusDot = if (isLive) CobaltBluetooth else AmberWarn
+        )
+    }
+    val themeTint = when (padTheme) {
+        MousePadTheme.CYBER_NEON -> Color(0xFF22D3EE)
+        MousePadTheme.SUNSET_AURA, MousePadTheme.RETRO_SYNTHWAVE, MousePadTheme.TOKYO_MIDNIGHT -> Color(0xFFF472B6)
+        MousePadTheme.AURORA_BOREALIS -> Color(0xFF34D399)
+        else -> MintWiFi
+    }
+    return KineticChroma(
+        primaryAccent = if (isLive) themeTint else SkyWiFi,
+        secondaryAccent = SkyWiFi,
+        badgeBg = Color(0xFF0F2422),
+        statusDot = if (isLive) MintWiFi else AmberWarn
+    )
+}
 
 @Composable
 fun AirGlideTheme(
     darkTheme: Boolean = true,
-    dynamicColor: Boolean = false,
+    connectionMode: ConnectionMode = ConnectionMode.WIFI_UDP,
+    isLiveConnected: Boolean = false,
+    isActionActive: Boolean = false,
+    selectedTheme: MousePadTheme = MousePadTheme.STEALTH,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> MonochromeDarkColorScheme
-        else -> MonochromeLightColorScheme
+    val target = targetChroma(connectionMode, isLiveConnected, isActionActive, selectedTheme)
+    val animPrimary by animateColorAsState(target.primaryAccent, tween(350), label = "chromaPrimary")
+    val animSecondary by animateColorAsState(target.secondaryAccent, tween(350), label = "chromaSecondary")
+    val animBadge by animateColorAsState(target.badgeBg, tween(350), label = "chromaBadge")
+    val animDot by animateColorAsState(target.statusDot, tween(350), label = "chromaDot")
+
+    val chroma = KineticChroma(animPrimary, animSecondary, animBadge, animDot)
+
+    val colorScheme = if (darkTheme) {
+        darkColorScheme(
+            primary = animPrimary,
+            onPrimary = ObsidianBg,
+            primaryContainer = ObsidianElevated,
+            onPrimaryContainer = WhitePrimary,
+            secondary = animSecondary,
+            onSecondary = ObsidianBg,
+            secondaryContainer = ObsidianCard,
+            onSecondaryContainer = WhitePrimary,
+            tertiary = CoralActive,
+            onTertiary = ObsidianBg,
+            background = ObsidianBg,
+            onBackground = WhitePrimary,
+            surface = ObsidianSurface,
+            onSurface = WhitePrimary,
+            surfaceVariant = ObsidianCard,
+            onSurfaceVariant = GraySecondary,
+            outline = ObsidianBorder,
+            outlineVariant = ObsidianBorderStrong,
+            error = CoralActive,
+            onError = ObsidianBg
+        )
+    } else {
+        lightColorScheme(
+            primary = LightTextPrimary,
+            onPrimary = WhitePrimary,
+            background = LightBg,
+            onBackground = LightTextPrimary,
+            surface = LightSurf,
+            onSurface = LightTextPrimary,
+            outline = LightBorderColor,
+            error = CoralActive,
+            onError = WhitePrimary
+        )
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalKineticChroma provides chroma) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }

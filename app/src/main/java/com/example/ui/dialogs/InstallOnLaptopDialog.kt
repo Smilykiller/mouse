@@ -724,10 +724,10 @@ fun InstallOnLaptopDialog(
                                         )
                                     } else {
                                         Text(
-                                            text = "👉 Open Chrome or Edge on your laptop and go to:\n${state.wifiDropServerUrl.ifBlank { "http://" + state.localIp + ":8080" }}\nThen click 'Accept & Download'.",
-                                            fontSize = 11.5.sp,
+                                            text = "👉 Open browser on Windows, macOS, or Linux:\n${state.wifiDropServerUrl.ifBlank { "http://" + state.localIp + ":8080" }}\nOr run this in macOS / Linux Terminal:\ncurl -fsSL ${state.wifiDropServerUrl.ifBlank { "http://" + state.localIp + ":8080" }}/download/unix | bash",
+                                            fontSize = 11.sp,
                                             color = Color(0xFFCBD5E1),
-                                            lineHeight = 16.sp
+                                            lineHeight = 15.5.sp
                                         )
                                     }
 

@@ -50,3 +50,4 @@ __pycache__/
 !desktop_receiver/Resources/*.png
 !app/src/main/res/**/*.png
 Screenshot_*.jpg
+/.build-cache/

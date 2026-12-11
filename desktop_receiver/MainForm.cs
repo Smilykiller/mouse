@@ -86,10 +86,12 @@ namespace AirGlideDesktop
             _engine.OnLog += msg => AppendLogSafe($"[SYS] {msg}");
             _engine.OnPacketProcessed += (cmd, detail) =>
             {
-                if (cmd != "MOVE") AppendLogSafe($"[{cmd}] {detail}");
+                if (cmd != "MOVE" && cmd != "ABS_MOVE") AppendLogSafe($"[{cmd}] {detail}");
             };
 
             _btEngine.OnLog += msg => AppendLogSafe($"[BT] {msg}");
+            _btEngine.OnGetOutgoingListJson = () => _engine.GetOutgoingFilesJson();
+            _btEngine.OnResolveOutgoingFilePath = id => _engine.ResolveOutgoingFilePath(id);
             _btEngine.OnCommandReceived += (cmd, client) =>
             {
                 _engine.ProcessExternalCommand(cmd, $"Bluetooth: {client}");
@@ -672,6 +674,77 @@ namespace AirGlideDesktop
             table.Controls.Add(lblTip, 0, 2);
             table.SetColumnSpan(lblTip, 2);
 
+            FlowLayoutPanel shareRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = CardBg,
+                Margin = new Padding(0, 12, 0, 0)
+            };
+            Label lblShareStatus = new Label
+            {
+                Text = "Shared to Phone: 0 files queued",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+                ForeColor = TextSecondary,
+                AutoSize = true,
+                Margin = new Padding(12, 8, 0, 0)
+            };
+            Button btnShareToPhone = new Button
+            {
+                Text = "📤 Send Files to Phone",
+                Size = new Size(190, 34),
+                BackColor = AccentCyan,
+                ForeColor = Color.Black,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnShareToPhone.FlatAppearance.BorderSize = 0;
+            btnShareToPhone.Click += (s, e) =>
+            {
+                using var ofd = new OpenFileDialog
+                {
+                    Title = "Select files to send to your phone",
+                    Multiselect = true
+                };
+                if (ofd.ShowDialog(this) == DialogResult.OK)
+                {
+                    foreach (string file in ofd.FileNames)
+                    {
+                        _engine.AddOutgoingFile(file);
+                    }
+                    lblShareStatus.Text = $"Shared to Phone: {_engine.OutgoingFileCount} file(s) ready in Files tab";
+                    lblShareStatus.ForeColor = AccentGreen;
+                }
+            };
+            shareRow.Controls.Add(btnShareToPhone);
+            shareRow.Controls.Add(lblShareStatus);
+
+            Button btnCopyPair = new Button
+            {
+                Text = "🔗 Copy Pair Link",
+                Size = new Size(165, 34),
+                BackColor = CardBorder,
+                ForeColor = TextPrimary,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(8, 0, 0, 0)
+            };
+            btnCopyPair.FlatAppearance.BorderSize = 0;
+            btnCopyPair.Click += (s, e) =>
+            {
+                string mac = UdpReceiverEngine.GetActiveLanMac();
+                string link = $"airglide://pair?ip={Uri.EscapeDataString(_engine.LocalIp)}&port={_engine.Port}&name={Uri.EscapeDataString(_engine.HostName)}&os=WIN&mac={Uri.EscapeDataString(mac)}";
+                Clipboard.SetText(link);
+                lblShareStatus.Text = "Pair link copied! Open or send to phone.";
+                lblShareStatus.ForeColor = AccentCyan;
+            };
+            shareRow.Controls.Add(btnCopyPair);
+
+            card.Controls.Add(shareRow);
             card.Controls.Add(table);
             return card;
         }
@@ -1471,6 +1544,7 @@ namespace AirGlideDesktop
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _refreshTimer?.Stop();
+            _refreshTimer?.Dispose();
             _btEngine?.Stop();
             _engine?.Stop();
             if (_trayIcon != null)

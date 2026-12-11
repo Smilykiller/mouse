@@ -31,6 +31,8 @@ using System.Runtime.InteropServices;
 public class AirGlideNative {
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, int dwExtraInfo);
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
 }
 "@
 
@@ -39,6 +41,12 @@ public class AirGlideNative {
 §beacon = New-Object System.Net.Sockets.UdpClient
 §beacon.EnableBroadcast = §true
 §endpoint = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+
+function Resolve-TargetBounds([int]§disp) {
+    §screens = [System.Windows.Forms.Screen]::AllScreens
+    if (§disp -ge 1 -and §disp -le §screens.Length) { return §screens[§disp - 1].Bounds }
+    return [System.Windows.Forms.SystemInformation]::VirtualScreen
+}
 
 # IP of the adapter that has the default gateway (ignores VirtualBox / WSL / VPN adapters)
 §localIp = (Get-NetIPConfiguration | Where-Object { §_.IPv4DefaultGateway -ne §null -and §_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1).IPv4Address.IPAddress
@@ -52,7 +60,7 @@ Write-Host "Laptop IP: §localIp   (type this in the phone app if it is not foun
 §activeDev = §null
 §lastSeen = [DateTime]::MinValue
 §lastBeacon = [DateTime]::MinValue
-§valid = 'M','C','D','U','S','K','T','P','A','J','B','W'
+§valid = 'M','N','O','C','D','U','S','K','T','P','A','J','B','W','Q','X'
 
 while (§true) {
     try {
@@ -86,12 +94,50 @@ while (§true) {
         §lastSeen = §now
 
         if (§cmd -eq 'P') {
-            §a = [Text.Encoding]::UTF8.GetBytes("AIRGLIDE_ACK:§hostname:§port")
+            §screens = [System.Windows.Forms.Screen]::AllScreens.Length
+            §a = [Text.Encoding]::UTF8.GetBytes("AIRGLIDE_ACK:§hostname:§port:S§screens")
             [void]§udp.Send(§a, §a.Length, §endpoint)
         }
         elseif (§cmd -eq 'M') {
             §c = §parts[1] -split ','
             [AirGlideNative]::mouse_event(0x0001, [int][Math]::Round([double]§c[0]), [int][Math]::Round([double]§c[1]), 0, 0)
+        }
+        elseif (§cmd -eq 'N') {
+            §c = §parts[1] -split ','
+            §disp = if (§c.Count -ge 3) { [int]§c[2] } else { 0 }
+            §b = Resolve-TargetBounds §disp
+            §px = §b.X + [int][Math]::Round([double]§c[0] * §b.Width)
+            §py = §b.Y + [int][Math]::Round([double]§c[1] * §b.Height)
+            [AirGlideNative]::SetCursorPos(§px, §py) | Out-Null
+        }
+        elseif (§cmd -eq 'O') {
+            §c = §parts[1] -split ','
+            §disp = if (§c.Count -ge 4) { [int]§c[3] } else { 0 }
+            §b = Resolve-TargetBounds §disp
+            §px = §b.X + [int][Math]::Round([double]§c[0] * §b.Width)
+            §py = §b.Y + [int][Math]::Round([double]§c[1] * §b.Height)
+            [AirGlideNative]::SetCursorPos(§px, §py) | Out-Null
+            §btn = if (§c.Count -ge 3) { §c[2].ToUpper() } else { 'L' }
+            if (§btn -eq 'R') { [AirGlideNative]::mouse_event(0x08,0,0,0,0); [AirGlideNative]::mouse_event(0x10,0,0,0,0) }
+            elseif (§btn -eq 'M') { [AirGlideNative]::mouse_event(0x20,0,0,0,0); [AirGlideNative]::mouse_event(0x40,0,0,0,0) }
+            elseif (§btn -eq 'D') { [AirGlideNative]::mouse_event(0x02,0,0,0,0); [AirGlideNative]::mouse_event(0x04,0,0,0,0); Start-Sleep -Milliseconds 35; [AirGlideNative]::mouse_event(0x02,0,0,0,0); [AirGlideNative]::mouse_event(0x04,0,0,0,0) }
+            else { [AirGlideNative]::mouse_event(0x02,0,0,0,0); [AirGlideNative]::mouse_event(0x04,0,0,0,0) }
+        }
+        elseif (§cmd -eq 'Q') {
+            §combo = §parts[1].ToLower() -replace '\s+', ''
+            if (§combo -eq 'ctrl+c') { [System.Windows.Forms.SendKeys]::SendWait('^c') }
+            elseif (§combo -eq 'ctrl+v') { [System.Windows.Forms.SendKeys]::SendWait('^v') }
+            elseif (§combo -eq 'ctrl+z') { [System.Windows.Forms.SendKeys]::SendWait('^z') }
+            elseif (§combo -eq 'ctrl+y') { [System.Windows.Forms.SendKeys]::SendWait('^y') }
+            elseif (§combo -eq 'ctrl+t') { [System.Windows.Forms.SendKeys]::SendWait('^t') }
+            elseif (§combo -eq 'ctrl+w') { [System.Windows.Forms.SendKeys]::SendWait('^w') }
+            elseif (§combo -eq 'alt+tab') { [System.Windows.Forms.SendKeys]::SendWait('%{TAB}') }
+            elseif (§combo -eq 'alt+f4') { [System.Windows.Forms.SendKeys]::SendWait('%{F4}') }
+            elseif (§combo -eq 'win+d') { (New-Object -ComObject Shell.Application).ToggleDesktop() }
+            elseif (§combo -eq 'win+left') { [System.Windows.Forms.SendKeys]::SendWait('#{LEFT}') }
+            elseif (§combo -eq 'win+right') { [System.Windows.Forms.SendKeys]::SendWait('#{RIGHT}') }
+            elseif (§combo -eq 'win+up') { [System.Windows.Forms.SendKeys]::SendWait('#{UP}') }
+            elseif (§combo -eq 'win+down') { [System.Windows.Forms.SendKeys]::SendWait('#{DOWN}') }
         }
         elseif (§cmd -eq 'C') {
             if (§parts[1] -eq 'R') { [AirGlideNative]::mouse_event(0x08,0,0,0,0); [AirGlideNative]::mouse_event(0x10,0,0,0,0) }
@@ -155,7 +201,7 @@ import platform, socket, sys, threading, time
 
 IS_WIN = platform.system() == "Windows"
 PORT, DISCOVERY_PORT = 5055, 5056
-VALID = set("MCDUSKTPXAJBW")
+VALID = set("MNOCDUSKTPXAJBWQ")
 
 if IS_WIN:
     import ctypes
@@ -182,6 +228,11 @@ if IS_WIN:
 
     def mouse(flags, dx=0, dy=0, data=0):
         i = INPUT(); i.type = 0; i.u.mi = MI(dx, dy, data & 0xFFFFFFFF, flags, 0, 0); return i
+
+    def move_abs(u, v):
+        vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        vw, vh = user32.GetSystemMetrics(78) or 1920, user32.GetSystemMetrics(79) or 1080
+        user32.SetCursorPos(int(round(vx + max(0.0, min(1.0, u)) * vw)), int(round(vy + max(0.0, min(1.0, v)) * vh)))
 
     def key(vk=0, scan=0, flags=0):
         i = INPUT(); i.type = 1; i.u.ki = KI(vk, scan, flags, 0, 0); return i
@@ -212,6 +263,15 @@ def act(cmd, payload):
     if IS_WIN:
         if cmd == "M":
             dx, dy = payload.split(","); send(mouse(0x0001, int(float(dx)), int(float(dy))))
+        elif cmd == "N":
+            c = payload.split(","); move_abs(float(c[0]), float(c[1]))
+        elif cmd == "O":
+            c = payload.split(","); move_abs(float(c[0]), float(c[1]))
+            btn = c[2].upper() if len(c) >= 3 else "L"
+            if btn == "D":
+                d, u = BTN["L"]; send(mouse(d), mouse(u)); time.sleep(0.035); send(mouse(d), mouse(u))
+            else:
+                d, u = BTN.get(btn, BTN["L"]); send(mouse(d), mouse(u))
         elif cmd == "C":
             d, u = BTN.get(payload, BTN["L"]); send(mouse(d), mouse(u))
         elif cmd == "D":
@@ -273,9 +333,22 @@ def act(cmd, payload):
                                 user32.SetClipboardData(13, hm)
                     finally: user32.CloseClipboard()
             except Exception: pass
+        elif cmd == "Q":
+            parts = [p.strip().upper() for p in payload.split("+") if p.strip()]
+            vks = [VK.get(p, ord(p[0]) if len(p) == 1 else {"CTRL": 0x11, "ALT": 0x12, "SHIFT": 0x10, "WIN": 0x5B}.get(p, 0)) for p in parts]
+            vks = [v for v in vks if v]
+            for v in vks: user32.keybd_event(v, 0, 1 if v in EXT else 0, 0)
+            for v in reversed(vks): user32.keybd_event(v, 0, 3 if v in EXT else 2, 0)
     else:
         if cmd == "M":
             dx, dy = payload.split(","); pyautogui.moveRel(float(dx), float(dy))
+        elif cmd == "N":
+            c = payload.split(","); w, h = pyautogui.size(); pyautogui.moveTo(float(c[0]) * w, float(c[1]) * h)
+        elif cmd == "O":
+            c = payload.split(","); w, h = pyautogui.size(); pyautogui.moveTo(float(c[0]) * w, float(c[1]) * h)
+            btn = c[2].upper() if len(c) >= 3 else "L"
+            if btn == "D": pyautogui.doubleClick()
+            else: pyautogui.click(button={"L": "left", "R": "right", "M": "middle"}.get(btn, "left"))
         elif cmd == "C":
             pyautogui.click(button={"L": "left", "R": "right", "M": "middle"}.get(payload, "left"))
         elif cmd == "D":
@@ -286,8 +359,9 @@ def act(cmd, payload):
             pyautogui.scroll(int(round(float(payload) * 20)))
         elif cmd == "K":
             pyautogui.press({"page_up": "pageup", "page_down": "pagedown", "bksp": "backspace"}.get(payload.lower(), payload.lower()))
-        elif cmd == "T":
-            pyautogui.write(unescape(payload))
+        elif cmd == "Q":
+            combo = [ {"ctrl": "ctrl", "win": "command" if platform.system() == "Darwin" else "win", "alt": "alt", "shift": "shift"}.get(p.strip().lower(), p.strip().lower()) for p in payload.split("+") if p.strip() ]
+            if combo: pyautogui.hotkey(*combo)
 
 def local_ip(peer=None):
     for target in ([peer] if peer else []) + ["8.8.8.8", "192.168.0.1", "192.168.43.1", "10.0.0.1", "172.20.10.1"]:

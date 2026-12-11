@@ -107,7 +107,8 @@ fun ScrollStrip(
 
             // Dynamic Ergonomic Thumb Indicator (smooth sliding thumb)
             currentIndicatorY?.let { yPos ->
-                val clampedY = yPos.coerceIn(38.dp.toPx(), height - 38.dp.toPx())
+                val inset = minOf(38.dp.toPx(), height / 2f)
+                val clampedY = yPos.coerceIn(inset, height - inset)
                 // Soft ambient glow
                 drawCircle(
                     color = Color(0xFF38BDF8).copy(alpha = 0.25f),

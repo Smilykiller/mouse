@@ -24,6 +24,9 @@ namespace AirGlideDesktop
         private static extern short VkKeyScan(char ch);
 
         [DllImport("user32.dll")]
+        private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [DllImport("user32.dll")]
         public static extern bool LockWorkStation();
 
         [DllImport("user32.dll")]
@@ -31,6 +34,12 @@ namespace AirGlideDesktop
 
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetSystemTimes(out long lpIdleTime, out long lpKernelTime, out long lpUserTime);
@@ -115,6 +124,40 @@ namespace AirGlideDesktop
             return (batPct, isCharging, cpuPct, ramPct);
         }
 
+        public static string ClassifyAppContext(string processOrTitle)
+        {
+            string low = (processOrTitle ?? "").ToLowerInvariant();
+            if (low.Contains("chrome") || low.Contains("msedge") || low.Contains("firefox") ||
+                low.Contains("brave") || low.Contains("opera") || low.Contains("vivaldi"))
+                return "BROWSER";
+            if (low.Contains("powerpnt") || low.Contains("soffice") || low.Contains("powerpoint") || low.Contains("wps"))
+                return "SLIDES";
+            if (low.Contains("vlc") || low.Contains("spotify") || low.Contains("wmplayer") ||
+                low.Contains("mpc-hc") || low.Contains("potplayermini"))
+                return "MEDIA";
+            if (low.Contains("code") || low.Contains("devenv") || low.Contains("idea64") ||
+                low.Contains("pycharm") || low.Contains("studio64") || low.Contains("notepad++"))
+                return "EDITOR";
+            return "GENERAL";
+        }
+
+        public static string GetActiveAppContext()
+        {
+            try
+            {
+                IntPtr hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) return "GENERAL";
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0) return "GENERAL";
+                using var proc = Process.GetProcessById((int)pid);
+                return ClassifyAppContext(proc.ProcessName);
+            }
+            catch
+            {
+                return "GENERAL";
+            }
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT
         {
@@ -134,9 +177,9 @@ namespace AirGlideDesktop
         [ThreadStatic]
         private static bool t_desktopAttached;
 
-        public static void EnsureInputDesktop()
+        public static void EnsureInputDesktop(bool force = false)
         {
-            if (t_desktopAttached) return;
+            if (t_desktopAttached && !force) return;
             try
             {
                 // Attach the calling thread to the user's active input desktop (WinSta0\Default)
@@ -319,17 +362,54 @@ namespace AirGlideDesktop
         {
             EnsureInputDesktop();
             uint ext = IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+            ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFF);
             INPUT[] inputs = new INPUT[]
             {
-                KeyInput(vk, 0, ext),
-                KeyInput(vk, 0, ext | KEYEVENTF_KEYUP)
+                KeyInput(vk, scan, ext),
+                KeyInput(vk, scan, ext | KEYEVENTF_KEYUP)
             };
             uint res = SendInput((uint)inputs.Length, inputs, InputSize);
             if (res == 0)
             {
-                keybd_event((byte)vk, 0, ext, UIntPtr.Zero);
-                keybd_event((byte)vk, 0, ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
+                keybd_event((byte)vk, (byte)scan, ext, UIntPtr.Zero);
+                keybd_event((byte)vk, (byte)scan, ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
             }
+        }
+
+        public static int GetDisplayCount()
+        {
+            try
+            {
+                int count = Screen.AllScreens.Length;
+                return count > 0 ? count : 1;
+            }
+            catch
+            {
+                return 1;
+            }
+        }
+
+        public static Rectangle GetTargetScreenBounds(int displayIndex = 1)
+        {
+            try
+            {
+                if (displayIndex == 0)
+                {
+                    Rectangle v = SystemInformation.VirtualScreen;
+                    if (v.Width > 0 && v.Height > 0) return v;
+                }
+                Screen[] screens = Screen.AllScreens;
+                if (screens.Length > 0)
+                {
+                    if (displayIndex >= 1 && displayIndex <= screens.Length)
+                    {
+                        return screens[displayIndex - 1].Bounds;
+                    }
+                    return Screen.PrimaryScreen?.Bounds ?? screens[0].Bounds;
+                }
+            }
+            catch { }
+            return Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
         }
 
         public static void Move(int dx, int dy)
@@ -337,24 +417,24 @@ namespace AirGlideDesktop
             SendMouse(MOUSEEVENTF_MOVE, dx, dy, 0);
         }
 
-        public static void MoveAbsolute(float u, float v)
+        public static void MoveAbsolute(float u, float v, int displayIndex = 1)
         {
             try
             {
-                int screenWidth = Screen.PrimaryScreen?.Bounds.Width ?? 1920;
-                int screenHeight = Screen.PrimaryScreen?.Bounds.Height ?? 1080;
+                EnsureInputDesktop();
+                Rectangle bounds = GetTargetScreenBounds(displayIndex);
                 u = Math.Max(0f, Math.Min(1f, u));
                 v = Math.Max(0f, Math.Min(1f, v));
-                int targetX = (int)Math.Round(u * (screenWidth - 1));
-                int targetY = (int)Math.Round(v * (screenHeight - 1));
+                int targetX = bounds.X + (int)Math.Round(u * Math.Max(1, bounds.Width - 1));
+                int targetY = bounds.Y + (int)Math.Round(v * Math.Max(1, bounds.Height - 1));
                 SetCursorPos(targetX, targetY);
             }
             catch { }
         }
 
-        public static void ClickAbsolute(float u, float v, string button)
+        public static void ClickAbsolute(float u, float v, string button, int displayIndex = 1)
         {
-            MoveAbsolute(u, v);
+            MoveAbsolute(u, v, displayIndex);
             if (button == "R") RightClick();
             else if (button == "M") MiddleClick();
             else LeftClick();
@@ -376,26 +456,67 @@ namespace AirGlideDesktop
             catch { }
         }
 
-        public static (int width, int height) GetScreenResolution()
+        public static (int width, int height) GetScreenResolution(int displayIndex = 1)
         {
             try
             {
-                var bounds = Screen.PrimaryScreen?.Bounds;
-                if (bounds.HasValue && bounds.Value.Width > 0 && bounds.Value.Height > 0)
+                EnsureInputDesktop();
+                Rectangle bounds = GetTargetScreenBounds(displayIndex);
+                if (bounds.Width > 0 && bounds.Height > 0)
                 {
-                    return (bounds.Value.Width, bounds.Value.Height);
+                    return (bounds.Width, bounds.Height);
                 }
             }
             catch { }
             return (1920, 1080);
         }
 
-        public static byte[]? CaptureScreenJpeg(int quality = 60, int maxDimension = 1280)
+        public static byte[]? CaptureScreenJpeg(int quality = 60, int maxDimension = 1280, int displayIndex = 1)
+        {
+            EnsureInputDesktop();
+            byte[]? frame = CaptureScreenJpegCore(quality, maxDimension, displayIndex);
+            if (frame != null) return frame;
+
+            // ThreadPool threads that already touched GDI/WinForms cannot switch desktops via SetThreadDesktop (ERROR_BUSY).
+            // Retry once on a fresh worker thread attached to the active input desktop before touching GDI.
+            t_desktopAttached = false;
+            byte[]? fallbackFrame = null;
+            try
+            {
+                var worker = new System.Threading.Thread(() =>
+                {
+                    EnsureInputDesktop(force: true);
+                    fallbackFrame = CaptureScreenJpegCore(quality, maxDimension, displayIndex);
+                });
+                worker.IsBackground = true;
+                worker.Start();
+                worker.Join(3000);
+            }
+            catch { }
+            return fallbackFrame;
+        }
+
+        private static readonly System.Drawing.Imaging.ImageCodecInfo? JpegCodec = ResolveJpegCodec();
+
+        private static System.Drawing.Imaging.ImageCodecInfo? ResolveJpegCodec()
+        {
+            foreach (var c in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+            {
+                if (c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid)
+                {
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        private static byte[]? CaptureScreenJpegCore(int quality, int maxDimension, int displayIndex)
         {
             try
             {
-                Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-                using Bitmap bmp = new Bitmap(bounds.Width, bounds.Height);
+                Rectangle bounds = GetTargetScreenBounds(displayIndex);
+                // 24bpp RGB avoids unused alpha channel memory and cuts GDI/JPEG work ~25%.
+                using Bitmap bmp = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
@@ -410,30 +531,32 @@ namespace AirGlideDesktop
                     targetH = (int)(targetH * scale);
                 }
 
-                using Bitmap scaled = (targetW == bounds.Width && targetH == bounds.Height) 
-                    ? (Bitmap)bmp.Clone() 
-                    : new Bitmap(bmp, new Size(targetW, targetH));
-
-                using MemoryStream ms = new MemoryStream();
-                System.Drawing.Imaging.ImageCodecInfo? jpegCodec = null;
-                foreach (var c in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+                using Bitmap? scaled = (targetW == bounds.Width && targetH == bounds.Height)
+                    ? null
+                    : new Bitmap(targetW, targetH, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                if (scaled != null)
                 {
-                    if (c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid)
-                    {
-                        jpegCodec = c;
-                        break;
-                    }
+                    using Graphics sg = Graphics.FromImage(scaled);
+                    sg.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                    sg.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+                    sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
+                    sg.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighSpeed;
+                    sg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                    sg.DrawImage(bmp, 0, 0, targetW, targetH);
                 }
+                Bitmap output = scaled ?? bmp;
 
-                if (jpegCodec != null)
+                using MemoryStream ms = new MemoryStream(65536);
+                if (JpegCodec != null)
                 {
+                    using var qualityParam = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
                     using var encoderParams = new System.Drawing.Imaging.EncoderParameters(1);
-                    encoderParams.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
-                    scaled.Save(ms, jpegCodec, encoderParams);
+                    encoderParams.Param[0] = qualityParam;
+                    output.Save(ms, JpegCodec, encoderParams);
                 }
                 else
                 {
-                    scaled.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+                    output.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
                 }
                 return ms.ToArray();
             }
@@ -614,6 +737,30 @@ namespace AirGlideDesktop
             });
             t.SetApartmentState(ApartmentState.STA);
             t.Start();
+        }
+
+        public static string GetClipboard()
+        {
+            string result = "";
+            try
+            {
+                Thread t = new Thread(() =>
+                {
+                    try
+                    {
+                        if (Clipboard.ContainsText())
+                        {
+                            result = Clipboard.GetText() ?? "";
+                        }
+                    }
+                    catch { }
+                });
+                t.SetApartmentState(ApartmentState.STA);
+                t.Start();
+                t.Join(350);
+            }
+            catch { }
+            return result;
         }
 
         public static void ExecuteAction(string actionId)
@@ -926,7 +1073,11 @@ namespace AirGlideDesktop
                             mainKey = 0x2E;
                             break;
                         default:
-                            if (p.Length == 1)
+                            if (VkMap.TryGetValue(p, out ushort mappedVk))
+                            {
+                                mainKey = (byte)mappedVk;
+                            }
+                            else if (p.Length == 1)
                             {
                                 short vk = VkKeyScan(p[0]);
                                 if (vk != -1) mainKey = (byte)(vk & 0xFF);

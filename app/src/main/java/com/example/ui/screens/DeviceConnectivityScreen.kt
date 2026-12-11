@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
@@ -71,7 +73,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.AppRole
 import com.example.model.BluetoothDeviceInfo
 import com.example.model.ConnectionMode
 import com.example.model.DeviceHistoryItem
@@ -99,7 +100,6 @@ fun DeviceConnectivityScreen(
     onSelectDiscoveredHost: (DiscoveredHost) -> Unit,
     onSelectHistoryDevice: (DeviceHistoryItem) -> Unit,
     onDeleteHistoryItem: (DeviceHistoryItem) -> Unit,
-    onSelectHostActiveDevice: (String) -> Unit,
     onOpenCompanionScript: () -> Unit,
     onRefreshHardware: () -> Unit,
     onDisconnect: () -> Unit = {},
@@ -108,6 +108,8 @@ fun DeviceConnectivityScreen(
     onConnectBluetooth: (BluetoothDeviceInfo) -> Unit = {},
     onDisconnectBluetooth: () -> Unit = {},
     onOpenInstallOnLaptop: () -> Unit = {},
+    onPairDeepLink: (String) -> Boolean = { false },
+    onWakeDesktop: (String, String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -115,6 +117,8 @@ fun DeviceConnectivityScreen(
     val context = LocalContext.current
     var inputIp by remember { mutableStateOf(state.settings.targetHostIp) }
     var inputPort by remember { mutableStateOf(state.settings.targetPort.toString()) }
+    var pairLinkInput by remember { mutableStateOf("") }
+    var pairLinkError by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -139,25 +143,26 @@ fun DeviceConnectivityScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to Settings",
+                        contentDescription = "Back",
                         tint = WhitePrimary
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Device Connectivity",
+                        text = "Connections",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = WhitePrimary
                     )
                     Text(
-                        text = if (state.role == AppRole.CONTROLLER) "Mobile Client Manager" else "Host Receiver Hub",
+                        text = "Mobile Client Manager",
                         fontSize = 11.sp,
                         color = GraySecondary
                     )
                 }
 
+                com.example.ui.components.HelpButton("Connections", "Join the same Wi-Fi or hotspot as your laptop and start the AirGlide receiver. Select a discovered laptop or expand Manual connection to enter its IP. For Bluetooth, pair in Android settings and tap refresh. Files and mirroring require Wi-Fi.")
                 IconButton(onClick = onRefreshHardware) {
                     Icon(Icons.Default.Refresh, contentDescription = "Scan / Refresh", tint = WhitePrimary)
                 }
@@ -172,15 +177,14 @@ fun DeviceConnectivityScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Mobile Connection Status Banner (Accurate True Connection State)
-            if (state.role == AppRole.CONTROLLER) {
-                val statusColor = when {
+            val statusColor = when {
                     state.isLiveConnected -> DotGreenMild
                     state.isLocalNetworkActive -> DotAmberMild
                     else -> DotRedMild
                 }
                 val statusText = when {
                     state.isLiveConnected -> "LIVE CONNECTED"
-                    state.isLocalNetworkActive -> "STREAMING READY"
+                    state.isLocalNetworkActive -> "Choose a laptop"
                     else -> "DISCONNECTED"
                 }
 
@@ -197,7 +201,7 @@ fun DeviceConnectivityScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
                                 text = "CONNECTION STATUS",
                                 fontSize = 10.sp,
@@ -241,9 +245,9 @@ fun DeviceConnectivityScreen(
                             )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -255,6 +259,8 @@ fun DeviceConnectivityScreen(
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = WhitePrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -274,60 +280,18 @@ fun DeviceConnectivityScreen(
                                         text = "Disconnect",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFF87171)
+                                        color = Color(0xFFF87171),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            // 1-Click "Install on Laptop" Hero Banner (Send via Wi-Fi or Bluetooth)
-            if (state.role == AppRole.CONTROLLER) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF131A26),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF0284C7)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenInstallOnLaptop() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF0284C7).copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Laptop, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("💻 Install Receiver on Laptop", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = WhitePrimary)
-                            Text("Beam app from phone over Wi-Fi or Bluetooth (No web search)", fontSize = 11.sp, color = GraySecondary)
-                        }
-                        Button(
-                            onClick = onOpenInstallOnLaptop,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(32.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) {
-                            Text("Send", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
 
             // Connection Mode Switcher (Wi-Fi vs Bluetooth)
-            if (state.role == AppRole.CONTROLLER) {
-                Row(
+            Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -396,10 +360,9 @@ fun DeviceConnectivityScreen(
                         }
                     }
                 }
-            }
 
             // Bluetooth Devices List (Shown when Bluetooth Mode is selected)
-            if (state.connectionMode == ConnectionMode.BLUETOOTH && state.role == AppRole.CONTROLLER) {
+            if (state.connectionMode == ConnectionMode.BLUETOOTH) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = CardDark,
@@ -432,6 +395,15 @@ fun DeviceConnectivityScreen(
                             fontSize = 11.5.sp,
                             color = if (state.isLiveConnected) DotGreenMild else GraySecondary
                         )
+                        if (!state.bluetoothError.isNullOrBlank() && !state.isLiveConnected) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = state.bluetoothError,
+                                fontSize = 11.sp,
+                                color = DotRedMild,
+                                lineHeight = 15.sp
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -492,8 +464,7 @@ fun DeviceConnectivityScreen(
             }
 
             // Section: Discovered Laptops (Auto-Discovery)
-            if (state.role == AppRole.CONTROLLER) {
-                Row(
+            Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -503,16 +474,24 @@ fun DeviceConnectivityScreen(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = DotGreenMild,
-                        letterSpacing = 1.2.sp
+                        letterSpacing = 1.2.sp,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
 
                     OutlinedButton(
                         onClick = onRefreshHardware,
                         shape = RoundedCornerShape(6.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Text("Scan Wi-Fi", fontSize = 10.sp, color = WhitePrimary)
+                        Text(
+                            text = "Scan Wi-Fi",
+                            fontSize = 10.sp,
+                            color = WhitePrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
@@ -580,6 +559,12 @@ fun DeviceConnectivityScreen(
                                                     color = WhitePrimary
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = host.os.label,
+                                                    fontSize = 10.sp,
+                                                    color = DotGreenMild
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
                                                 Box(
                                                     modifier = Modifier
                                                         .size(7.dp)
@@ -642,6 +627,255 @@ fun DeviceConnectivityScreen(
                 }
             }
 
+            com.example.ui.components.SectionCard("Manual connection", "Enter the laptop IP address") {
+            // Target Workstation Connection Box
+            Surface(
+                color = CardDark,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "MANUAL IP CONNECTION",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GrayMuted,
+                        letterSpacing = 1.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = inputIp,
+                            onValueChange = { inputIp = it },
+                            label = { Text("Laptop IP Address") },
+                            placeholder = { Text("e.g. 192.168.1.105") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = WhitePrimary,
+                                unfocusedBorderColor = BorderDark,
+                                focusedTextColor = WhitePrimary,
+                                unfocusedTextColor = WhitePrimary
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("connectivity_ip_input")
+                        )
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        IconButton(
+                            onClick = {
+                                val suggested = NetworkUtils.suggestSubnetHostIp(state.localIp)
+                                inputIp = suggested
+                            }
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Suggest Subnet IP", tint = WhitePrimary)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = inputPort,
+                            onValueChange = { inputPort = it },
+                            label = { Text("Port") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = WhitePrimary,
+                                unfocusedBorderColor = BorderDark,
+                                focusedTextColor = WhitePrimary,
+                                unfocusedTextColor = WhitePrimary
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(0.4f)
+                                .testTag("connectivity_port_input")
+                        )
+
+                        Button(
+                            enabled = inputIp.isNotBlank() && (inputPort.toIntOrNull() ?: 0) in 1..65535,
+                            onClick = {
+                                val p = inputPort.toIntOrNull() ?: 5055
+                                onConnectToIp(inputIp, p)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WhitePrimary,
+                                contentColor = TrueBlack
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(0.6f)
+                                .height(54.dp)
+                                .testTag("apply_connection_button")
+                        ) {
+                            Text("Set & Connect", fontWeight = FontWeight.Bold, color = TrueBlack)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = pairLinkInput,
+                            onValueChange = { pairLinkInput = it; pairLinkError = null },
+                            label = { Text("Instant Pair Link (airglide://pair?...)", fontSize = 11.sp) },
+                            leadingIcon = { Icon(Icons.Default.QrCode2, null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (onPairDeepLink(pairLinkInput)) {
+                                    pairLinkInput = ""
+                                } else {
+                                    pairLinkError = "Invalid local pair link"
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Pair")
+                        }
+                    }
+                    pairLinkError?.let { Text(it, fontSize = 11.sp, color = DotRedMild) }
+                }
+            }
+
+            }
+            com.example.ui.components.SectionCard("Recent devices", "Reconnect to a previous laptop") {
+            // History of Connected Devices
+            Text(
+                text = "HISTORY OF CONNECTED DEVICES",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = GrayMuted,
+                letterSpacing = 1.2.sp
+            )
+
+            if (state.deviceHistory.isEmpty()) {
+                Surface(
+                    color = CardDark,
+                    shape = RoundedCornerShape(12.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "No previous connection history yet",
+                            fontSize = 12.sp,
+                            color = GrayMuted
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.deviceHistory.forEach { item ->
+                        val isCurrent = item.ipAddress == state.settings.targetHostIp && item.port == state.settings.targetPort
+                        Surface(
+                            color = if (isCurrent) ElevatedSurface else CardDark,
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isCurrent) WhitePrimary else BorderDark
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Laptop,
+                                        contentDescription = "Device",
+                                        tint = if (isCurrent) WhitePrimary else GrayMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = item.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = WhitePrimary
+                                        )
+                                        Text(
+                                            text = "${item.ipAddress}:${item.port}",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = GraySecondary
+                                        )
+                                    }
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (item.macAddress.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { onWakeDesktop(item.macAddress, item.ipAddress) },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(Icons.Default.PowerSettingsNew, contentDescription = "Wake-on-LAN", tint = DotAmberMild, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            inputIp = item.ipAddress
+                                            inputPort = item.port.toString()
+                                            onSelectHistoryDevice(item)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isCurrent) WhitePrimary else ElevatedSurface,
+                                            contentColor = if (isCurrent) TrueBlack else WhitePrimary
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.height(34.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCurrent) "Active" else "Connect",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { onDeleteHistoryItem(item) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            tint = GrayMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            }
+            com.example.ui.components.SectionCard("Connection diagnostics", "Wi-Fi and Bluetooth status") {
             // Wi-Fi & Bluetooth Diagnostics & Turn-On Suggestions
             if (!state.isWifiEnabled) {
                 Surface(
@@ -750,298 +984,8 @@ fun DeviceConnectivityScreen(
                 }
             }
 
-            // Target Workstation Connection Box
-            Surface(
-                color = CardDark,
-                shape = RoundedCornerShape(14.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "MANUAL IP CONNECTION",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = GrayMuted,
-                        letterSpacing = 1.sp
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = inputIp,
-                            onValueChange = { inputIp = it },
-                            label = { Text("Laptop IP Address") },
-                            placeholder = { Text("e.g. 192.168.1.105") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = WhitePrimary,
-                                unfocusedBorderColor = BorderDark,
-                                focusedTextColor = WhitePrimary,
-                                unfocusedTextColor = WhitePrimary
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("connectivity_ip_input")
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        IconButton(
-                            onClick = {
-                                val suggested = NetworkUtils.suggestSubnetHostIp(state.localIp)
-                                inputIp = suggested
-                            }
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Suggest Subnet IP", tint = WhitePrimary)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = inputPort,
-                            onValueChange = { inputPort = it },
-                            label = { Text("Port") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = WhitePrimary,
-                                unfocusedBorderColor = BorderDark,
-                                focusedTextColor = WhitePrimary,
-                                unfocusedTextColor = WhitePrimary
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier
-                                .weight(0.4f)
-                                .testTag("connectivity_port_input")
-                        )
-
-                        Button(
-                            onClick = {
-                                val p = inputPort.toIntOrNull() ?: 5055
-                                onConnectToIp(inputIp, p)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = WhitePrimary,
-                                contentColor = TrueBlack
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(0.6f)
-                                .height(54.dp)
-                                .testTag("apply_connection_button")
-                        ) {
-                            Text("Set & Connect", fontWeight = FontWeight.Bold, color = TrueBlack)
-                        }
-                    }
-                }
-            }
-
-            // History of Connected Devices
-            Text(
-                text = "HISTORY OF CONNECTED DEVICES",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = GrayMuted,
-                letterSpacing = 1.2.sp
-            )
-
-            if (state.deviceHistory.isEmpty()) {
-                Surface(
-                    color = CardDark,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "No previous connection history yet",
-                            fontSize = 12.sp,
-                            color = GrayMuted
-                        )
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.deviceHistory.forEach { item ->
-                        val isCurrent = item.ipAddress == state.settings.targetHostIp && item.port == state.settings.targetPort
-                        Surface(
-                            color = if (isCurrent) ElevatedSurface else CardDark,
-                            shape = RoundedCornerShape(12.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isCurrent) WhitePrimary else BorderDark
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Laptop,
-                                        contentDescription = "Device",
-                                        tint = if (isCurrent) WhitePrimary else GrayMuted,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = item.name,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            color = WhitePrimary
-                                        )
-                                        Text(
-                                            text = "${item.ipAddress}:${item.port}",
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            color = GraySecondary
-                                        )
-                                    }
-                                }
-
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Button(
-                                        onClick = {
-                                            inputIp = item.ipAddress
-                                            inputPort = item.port.toString()
-                                            onSelectHistoryDevice(item)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isCurrent) WhitePrimary else ElevatedSurface,
-                                            contentColor = if (isCurrent) TrueBlack else WhitePrimary
-                                        ),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.height(34.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isCurrent) "Active" else "Connect",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
-                                    IconButton(
-                                        onClick = { onDeleteHistoryItem(item) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "Delete",
-                                            tint = GrayMuted,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Available Devices (When running on Laptop / Tablet Host screen)
-            if (state.role == AppRole.HOST) {
-                Text(
-                    text = "AVAILABLE CONTROLLER DEVICES (HOST MODE)",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = GrayMuted,
-                    letterSpacing = 1.2.sp
-                )
-
-                if (state.hostDevices.isEmpty()) {
-                    Surface(
-                        color = CardDark,
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "Listening on port ${state.settings.targetPort}... No mobile controllers discovered yet.",
-                                fontSize = 12.sp,
-                                color = GrayMuted
-                            )
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.hostDevices.forEach { dev ->
-                            val isSelected = dev.deviceId == state.hostActiveDeviceId
-                            Surface(
-                                color = if (isSelected) ElevatedSurface else CardDark,
-                                shape = RoundedCornerShape(12.dp),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    if (isSelected) WhitePrimary else BorderDark
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelectHostActiveDevice(dev.deviceId) }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        RadioButton(
-                                            selected = isSelected,
-                                            onClick = { onSelectHostActiveDevice(dev.deviceId) },
-                                            colors = RadioButtonDefaults.colors(
-                                                selectedColor = WhitePrimary,
-                                                unselectedColor = GrayMuted
-                                            )
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Column {
-                                            Text(
-                                                text = dev.deviceName,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp,
-                                                color = WhitePrimary
-                                            )
-                                            Text(
-                                                text = "ID: ${dev.deviceId} | IP: ${dev.ipAddress}",
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 11.sp,
-                                                color = GraySecondary
-                                            )
-                                        }
-                                    }
-
-                                    Text(
-                                        text = "${dev.packetsReceived} pkts",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = if (isSelected) WhitePrimary else GrayMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
+            com.example.ui.components.SectionCard("Receiver setup", "Installation and companion script") {
+                OutlinedButton(onClick = onOpenInstallOnLaptop) { Text("Install receiver") }
             // Desktop Server Helper Button
             Surface(
                 color = CardDark,
@@ -1053,11 +997,14 @@ fun DeviceConnectivityScreen(
                     .clickable { onOpenCompanionScript() }
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Code,
                             contentDescription = "Script",
@@ -1083,14 +1030,16 @@ fun DeviceConnectivityScreen(
                     OutlinedButton(
                         onClick = onOpenCompanionScript,
                         border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text("View Code", fontSize = 11.sp, color = WhitePrimary)
+                        Text("View Code", fontSize = 11.sp, color = WhitePrimary, maxLines = 1, softWrap = false)
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(20.dp))
+            }
         }
     }
 }

@@ -72,6 +72,7 @@ reg delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v ""AirGlide"
 reg delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\airglide.exe"" /f >nul 2>&1
 reg delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide"" /f >nul 2>&1
 netsh advfirewall firewall delete rule name=""AirGlide UDP"" >nul 2>&1
+netsh advfirewall firewall delete rule name=""AirGlide TCP"" >nul 2>&1
 del /f /q ""%USERPROFILE%\Desktop\AirGlide Remote.lnk"" >nul 2>&1
 del /f /q ""%APPDATA%\Microsoft\Windows\Start Menu\Programs\AirGlide Remote.lnk"" >nul 2>&1
 del /f /q ""%APPDATA%\Microsoft\Windows\Start Menu\Programs\Uninstall AirGlide Remote.lnk"" >nul 2>&1
@@ -115,7 +116,7 @@ echo AirGlide has been successfully uninstalled.
                 if (key == null) return;
 
                 key.SetValue("DisplayName", "AirGlide Remote");
-                key.SetValue("DisplayVersion", "2.1.0");
+                key.SetValue("DisplayVersion", "1.4.0");
                 key.SetValue("Publisher", "AirGlide");
                 key.SetValue("DisplayIcon", $"{iconPath},0");
                 key.SetValue("InstallLocation", InstallFolder);

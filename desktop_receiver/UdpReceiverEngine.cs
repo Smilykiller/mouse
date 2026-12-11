@@ -43,6 +43,7 @@ namespace AirGlideDesktop
         private CancellationTokenSource? _cts;
         private Thread? _listenThread;
         private readonly object _lock = new object();
+        private bool _lockOnDisconnect;
         private DateTime _lastSeenUtc = DateTime.MinValue;
         private DateTime _lastBlockedLogUtc = DateTime.MinValue;
 
@@ -145,10 +146,14 @@ namespace AirGlideDesktop
 
             IsRunning = false;
             try { _cts?.Cancel(); } catch { }
+            try { _cts?.Dispose(); } catch { }
+            _cts = null;
             try { _listener?.Close(); } catch { }
             try { _fileServer?.Stop(); } catch { }
             _listener = null;
             _fileServer = null;
+
+            ReleaseController();
 
             OnRunningStateChanged?.Invoke(false);
             OnLog?.Invoke("Receiver stopped.");
@@ -159,6 +164,7 @@ namespace AirGlideDesktop
         {
             lock (_lock)
             {
+                _lockOnDisconnect = false;
                 ActiveDeviceId = null;
                 Devices.Clear();
             }
@@ -205,7 +211,7 @@ namespace AirGlideDesktop
             if (msg.StartsWith("AIRGLIDE_DISCOVERY_PING", StringComparison.Ordinal))
             {
                 string ip = DetectBestLocalIp(sender.Address.ToString());
-                Reply($"AIRGLIDE_SERVER_OFFER:{HostName}:{ip}:{Port}", sender);
+                Reply($"AIRGLIDE_SERVER_OFFER:{HostName}:{ip}:{Port}:OWIN:M{GetActiveLanMac()}", sender);
                 OnLog?.Invoke($"Discovery ping from {sender.Address} answered");
                 return;
             }
@@ -219,12 +225,16 @@ namespace AirGlideDesktop
             {
                 var telem = NativeInput.GetLaptopTelemetry();
                 var res = NativeInput.GetScreenResolution();
-                Reply($"AIRGLIDE_ACK:{HostName}:{Port}:{telem.batPct}:{(telem.isCharging ? 1 : 0)}:{telem.cpuPct}:{telem.ramPct}:{res.width}x{res.height}", sender);
+                int displays = NativeInput.GetDisplayCount();
+                string ctx = NativeInput.GetActiveAppContext();
+                string mac = GetActiveLanMac();
+                Reply($"AIRGLIDE_ACK:{HostName}:{Port}:{telem.batPct}:{(telem.isCharging ? 1 : 0)}:{telem.cpuPct}:{telem.ramPct}:{res.width}x{res.height}:S{displays}:C{ctx}:OWIN:M{mac}", sender);
                 return;
             }
 
             if (cmd == "X")
             {
+                if (_lockOnDisconnect) NativeInput.LockWorkStation();
                 ReleaseController();
                 Reply($"AIRGLIDE_DISCONNECTED:{HostName}", sender);
                 OnLog?.Invoke($"Phone disconnected ({sender.Address})");
@@ -252,6 +262,7 @@ namespace AirGlideDesktop
 
             if (cmd == "X")
             {
+                if (_lockOnDisconnect) NativeInput.LockWorkStation();
                 ReleaseController();
                 OnLog?.Invoke($"Bluetooth client disconnected ({name})");
                 return;
@@ -307,6 +318,8 @@ namespace AirGlideDesktop
                 {
                     if (devId != ActiveDeviceId)
                     {
+                        _lockOnDisconnect = false;
+                        NativeInput.ReleaseAllHeldInputs();
                         ActiveDeviceId = devId;
                         Devices.Clear();
                     }
@@ -432,6 +445,11 @@ namespace AirGlideDesktop
                     break;
                 }
                 case "A":
+                    if (payload == "GUARD_ON" || payload == "GUARD_OFF")
+                    {
+                        lock (_lock) { _lockOnDisconnect = payload == "GUARD_ON"; }
+                        break;
+                    }
                     NativeInput.ExecuteAction(payload);
                     OnPacketProcessed?.Invoke("ACTION", payload);
                     break;
@@ -456,23 +474,25 @@ namespace AirGlideDesktop
                         OnPacketProcessed?.Invoke("TAB_SWITCH", dir.ToString());
                     }
                     break;
-                case "N": // Absolute Move: N:<u_norm>,<v_norm>:<devId>
+                case "N": // Absolute Move: N:<u_norm>,<v_norm>[,<display>]:<devId>
                 {
                     string[] uv = payload.Split(',');
-                    if (uv.Length == 2 && TryNumber(uv[0], out double u) && TryNumber(uv[1], out double v))
+                    if (uv.Length >= 2 && TryNumber(uv[0], out double u) && TryNumber(uv[1], out double v))
                     {
-                        NativeInput.MoveAbsolute((float)u, (float)v);
+                        int disp = (uv.Length >= 3 && int.TryParse(uv[2], out int d)) ? d : 1;
+                        NativeInput.MoveAbsolute((float)u, (float)v, disp);
                         OnPacketProcessed?.Invoke("ABS_MOVE", $"{u:F3},{v:F3}");
                     }
                     break;
                 }
-                case "O": // Absolute Click: O:<u_norm>,<v_norm>,<btn>:<devId>
+                case "O": // Absolute Click: O:<u_norm>,<v_norm>,<btn>[,<display>]:<devId>
                 {
                     string[] uvb = payload.Split(',');
                     if (uvb.Length >= 2 && TryNumber(uvb[0], out double u) && TryNumber(uvb[1], out double v))
                     {
                         string btn = uvb.Length > 2 ? uvb[2] : "L";
-                        NativeInput.ClickAbsolute((float)u, (float)v, btn);
+                        int disp = (uvb.Length >= 4 && int.TryParse(uvb[3], out int d)) ? d : 1;
+                        NativeInput.ClickAbsolute((float)u, (float)v, btn, disp);
                         OnPacketProcessed?.Invoke("ABS_CLICK", $"{u:F3},{v:F3},{btn}");
                     }
                     break;
@@ -486,6 +506,116 @@ namespace AirGlideDesktop
 
         // ------------------------------------------------------------------ file drop (HTTP TCP)
 
+        private static readonly byte[] NewLineBytes = Encoding.ASCII.GetBytes("\r\n");
+        private readonly ConcurrentDictionary<string, string> _outgoingFiles = new ConcurrentDictionary<string, string>();
+
+        public string AddOutgoingFile(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return "";
+            string id = Guid.NewGuid().ToString("N")[..10];
+            _outgoingFiles[id] = filePath;
+            OnLog?.Invoke($"Queued file for phone: {Path.GetFileName(filePath)}");
+            return id;
+        }
+
+        public int OutgoingFileCount
+        {
+            get
+            {
+                PruneMissingOutgoingFiles();
+                return _outgoingFiles.Count;
+            }
+        }
+
+        private void PruneMissingOutgoingFiles()
+        {
+            foreach (var kv in _outgoingFiles)
+            {
+                if (!File.Exists(kv.Value))
+                {
+                    _outgoingFiles.TryRemove(kv.Key, out _);
+                }
+            }
+        }
+
+        public string GetOutgoingFilesJson()
+        {
+            PruneMissingOutgoingFiles();
+            var sb = new StringBuilder("[");
+            bool first = true;
+            foreach (var kv in _outgoingFiles)
+            {
+                try
+                {
+                    var fi = new FileInfo(kv.Value);
+                    if (!fi.Exists) continue;
+                    if (!first) sb.Append(',');
+                    first = false;
+                    string escapedName = fi.Name.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    sb.Append($"{{\"id\":\"{kv.Key}\",\"name\":\"{escapedName}\",\"size\":{fi.Length}}}");
+                }
+                catch { }
+            }
+            sb.Append(']');
+            return sb.ToString();
+        }
+
+        public string? ResolveOutgoingFilePath(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            if (_outgoingFiles.TryGetValue(id, out string? path) && File.Exists(path))
+            {
+                return path;
+            }
+            return null;
+        }
+
+        private static int ParseDisplayParam(string header)
+        {
+            try
+            {
+                string firstLine = header.Split("\r\n")[0];
+                string target = firstLine.Split(' ')[1];
+                int qIdx = target.IndexOf('?');
+                if (qIdx < 0) return 1;
+                foreach (string part in target.Substring(qIdx + 1).Split('&'))
+                {
+                    if (part.StartsWith("display=", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(part.Substring(8), out int disp))
+                    {
+                        return disp;
+                    }
+                }
+            }
+            catch { }
+            return 1;
+        }
+
+        private static void WriteHttpError(NetworkStream stream, string statusLine)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {statusLine}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            stream.Write(bytes, 0, bytes.Length);
+        }
+
+        private bool IsScreenClientAuthorized(TcpClient client)
+        {
+            IPAddress? remoteAddr = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+            if (remoteAddr != null && remoteAddr.IsIPv4MappedToIPv6)
+            {
+                remoteAddr = remoteAddr.MapToIPv4();
+            }
+            if (remoteAddr == null) return false;
+            if (IPAddress.IsLoopback(remoteAddr)) return true;
+            string remoteIp = remoteAddr.ToString();
+            if (!string.IsNullOrEmpty(ActiveDeviceId) &&
+                Devices.TryGetValue(ActiveDeviceId, out var dev) &&
+                dev.IpAddress == remoteIp)
+            {
+                return true;
+            }
+            return false;
+        }
+
         private async Task FileServerLoop(CancellationToken token)
         {
             while (!token.IsCancellationRequested && _fileServer != null)
@@ -493,52 +623,78 @@ namespace AirGlideDesktop
                 try
                 {
                     TcpClient client = await _fileServer.AcceptTcpClientAsync(token);
-                    _ = Task.Run(() => HandleFileDropClient(client));
+                    _ = Task.Run(() => HandleFileDropClient(client, token));
                 }
                 catch (OperationCanceledException) { break; }
                 catch { }
             }
         }
 
-        private void HandleFileDropClient(TcpClient client)
+        private void HandleFileDropClient(TcpClient client, CancellationToken token)
         {
             using (client)
             using (NetworkStream stream = client.GetStream())
             {
                 try
                 {
-                    byte[] buffer = new byte[8192];
-                    int read = stream.Read(buffer, 0, buffer.Length);
-                    if (read <= 0) return;
+                    client.NoDelay = true;
+                    stream.ReadTimeout = 40000;
+                    stream.WriteTimeout = 8000;
+                    string header = HttpTransfer.ReadHeader(stream);
 
-                    string header = Encoding.UTF8.GetString(buffer, 0, read);
+                    if (header.StartsWith("GET /screen/stream", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!IsScreenClientAuthorized(client))
+                        {
+                            WriteHttpError(stream, "403 Forbidden");
+                            return;
+                        }
+                        int displayIndex = ParseDisplayParam(header);
+
+                        byte[] streamHdr = Encoding.UTF8.GetBytes(
+                            "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
+                            "Cache-Control: no-store, no-cache\r\n" +
+                            "Access-Control-Allow-Origin: *\r\n" +
+                            "Connection: keep-alive\r\n\r\n");
+                        stream.Write(streamHdr, 0, streamHdr.Length);
+
+                        var frameWatch = System.Diagnostics.Stopwatch.StartNew();
+                        while (IsRunning && !token.IsCancellationRequested)
+                        {
+                            frameWatch.Restart();
+                            byte[]? frame = NativeInput.CaptureScreenJpeg(55, 1280, displayIndex);
+                            if (frame == null || frame.Length == 0)
+                            {
+                                Thread.Sleep(100);
+                                continue;
+                            }
+                            byte[] partHdr = Encoding.UTF8.GetBytes(
+                                $"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\n\r\n");
+                            stream.Write(partHdr, 0, partHdr.Length);
+                            stream.Write(frame, 0, frame.Length);
+                            stream.Write(NewLineBytes, 0, NewLineBytes.Length);
+                            stream.Flush();
+
+                            int elapsedMs = (int)frameWatch.ElapsedMilliseconds;
+                            if (elapsedMs < 24)
+                            {
+                                Thread.Sleep(24 - elapsedMs);
+                            }
+                        }
+                        return;
+                    }
 
                     if (header.StartsWith("GET /screen", StringComparison.OrdinalIgnoreCase))
                     {
-                        // Security check: Only allow active connected device or loopback
-                        IPAddress? remoteAddr = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
-                        if (remoteAddr != null && remoteAddr.IsIPv4MappedToIPv6)
+                        if (!IsScreenClientAuthorized(client))
                         {
-                            remoteAddr = remoteAddr.MapToIPv4();
-                        }
-                        string remoteIp = remoteAddr?.ToString() ?? "";
-                        bool isAuthorized = remoteAddr != null && IPAddress.IsLoopback(remoteAddr);
-                        if (!isAuthorized && !string.IsNullOrEmpty(ActiveDeviceId))
-                        {
-                            if (Devices.TryGetValue(ActiveDeviceId, out var dev) && dev.IpAddress == remoteIp)
-                            {
-                                isAuthorized = true;
-                            }
-                        }
-
-                        if (!isAuthorized)
-                        {
-                            byte[] forbidden = Encoding.UTF8.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                            stream.Write(forbidden, 0, forbidden.Length);
+                            WriteHttpError(stream, "403 Forbidden");
                             return;
                         }
+                        int displayIndex = ParseDisplayParam(header);
 
-                        byte[]? frame = NativeInput.CaptureScreenJpeg(60, 1280);
+                        byte[]? frame = NativeInput.CaptureScreenJpeg(60, 1280, displayIndex);
                         if (frame != null && frame.Length > 0)
                         {
                             string respHdr = $"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
@@ -548,61 +704,114 @@ namespace AirGlideDesktop
                         }
                         else
                         {
-                            byte[] notFound = Encoding.UTF8.GetBytes("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                            stream.Write(notFound, 0, notFound.Length);
+                            WriteHttpError(stream, "500 Internal Server Error");
                         }
                         return;
                     }
 
-                    string filename = "AirGlide_Drop_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bin";
-                    int fnIdx = header.IndexOf("filename=");
-                    if (fnIdx > 0)
+                    if (header.StartsWith("GET /clipboard", StringComparison.OrdinalIgnoreCase))
                     {
-                        int endIdx = header.IndexOfAny(new[] { ' ', '&', '\r', '\n' }, fnIdx + 9);
-                        if (endIdx > fnIdx)
+                        if (!IsScreenClientAuthorized(client))
                         {
-                            string raw = header.Substring(fnIdx + 9, endIdx - (fnIdx + 9));
-                            filename = Uri.UnescapeDataString(raw);
+                            WriteHttpError(stream, "403 Forbidden");
+                            return;
                         }
+                        byte[] clipBytes = Encoding.UTF8.GetBytes(NativeInput.GetClipboard());
+                        byte[] hdrBytes = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {clipBytes.Length}\r\nConnection: close\r\n\r\n");
+                        stream.Write(hdrBytes, 0, hdrBytes.Length);
+                        if (clipBytes.Length > 0) stream.Write(clipBytes, 0, clipBytes.Length);
+                        return;
                     }
 
-                    int bodyStart = 0;
-                    for (int i = 0; i < read - 3; i++)
+                    if (header.StartsWith("GET /outgoing/list", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (buffer[i] == '\r' && buffer[i + 1] == '\n' && buffer[i + 2] == '\r' && buffer[i + 3] == '\n')
+                        if (!IsScreenClientAuthorized(client))
                         {
-                            bodyStart = i + 4;
-                            break;
+                            WriteHttpError(stream, "403 Forbidden");
+                            return;
                         }
+                        byte[] jsonBytes = Encoding.UTF8.GetBytes(GetOutgoingFilesJson());
+                        byte[] hdrBytes = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {jsonBytes.Length}\r\nConnection: close\r\n\r\n");
+                        stream.Write(hdrBytes, 0, hdrBytes.Length);
+                        stream.Write(jsonBytes, 0, jsonBytes.Length);
+                        return;
                     }
 
-                    string dropDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "AirGlide_Drop");
-                    if (!Directory.Exists(dropDir)) Directory.CreateDirectory(dropDir);
+                    if (header.StartsWith("GET /outgoing/file?", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!IsScreenClientAuthorized(client))
+                        {
+                            WriteHttpError(stream, "403 Forbidden");
+                            return;
+                        }
+                        string reqTarget = header.Split("\r\n")[0].Split(' ')[1];
+                        string rawId = reqTarget.Split("id=", 2).Last().Split('&')[0];
+                        string fileId = Uri.UnescapeDataString(rawId).Trim();
+                        string? resolvedPath = ResolveOutgoingFilePath(fileId);
+                        if (resolvedPath == null)
+                        {
+                            WriteHttpError(stream, "404 Not Found");
+                            return;
+                        }
+                        var fi = new FileInfo(resolvedPath);
+                        string safeFileName = Uri.EscapeDataString(fi.Name);
+                        byte[] hdrBytes = Encoding.UTF8.GetBytes(
+                            $"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{safeFileName}\"\r\nContent-Length: {fi.Length}\r\nConnection: close\r\n\r\n");
+                        stream.Write(hdrBytes, 0, hdrBytes.Length);
+                        using FileStream fs = new FileStream(resolvedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            stream.Write(buf, 0, n);
+                        }
+                        return;
+                    }
 
+                    if (!header.StartsWith("POST /upload?", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Unsupported request");
+                    if (!IsScreenClientAuthorized(client))
+                    {
+                        WriteHttpError(stream, "403 Forbidden");
+                        return;
+                    }
+                    string? lengthHeader = header.Split("\r\n").FirstOrDefault(line => line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                    if (lengthHeader == null || !long.TryParse(lengthHeader.Split(':', 2)[1].Trim(), out long remaining) || remaining < 0)
+                        throw new InvalidDataException("A valid Content-Length is required");
+                    string requestTarget = header.Split(' ')[1];
+                    string rawName = requestTarget.Split("filename=", 2).Last().Split('&')[0];
+                    string filename = Uri.UnescapeDataString(rawName.Replace("+", " "));
                     string safeName = Path.GetFileName(filename);
                     if (string.IsNullOrWhiteSpace(safeName) || safeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                    {
                         safeName = "AirGlide_Drop_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bin";
-                    }
-                    string destPath = Path.Combine(dropDir, safeName);
-
-                    using (FileStream fs = new FileStream(destPath, FileMode.Create, FileAccess.Write))
+                    string dropDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "AirGlide_Drop");
+                    Directory.CreateDirectory(dropDir);
+                    string temporaryPath = Path.Combine(dropDir, Guid.NewGuid().ToString("N") + ".partial");
+                    try
                     {
-                        if (bodyStart > 0 && bodyStart < read)
+                        using (var file = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write))
                         {
-                            fs.Write(buffer, bodyStart, read - bodyStart);
+                            HttpTransfer.CopyBody(stream, file, remaining);
                         }
-                        byte[] fileBuf = new byte[16384];
-                        int bytesRead;
-                        while ((bytesRead = stream.Read(fileBuf, 0, fileBuf.Length)) > 0)
+                        // Keep existing downloads intact, including simultaneous transfers.
+                        string destination = Path.Combine(dropDir, safeName);
+                        while (true)
                         {
-                            fs.Write(fileBuf, 0, bytesRead);
+                            try
+                    { File.Move(temporaryPath, destination, false); break; }
+                            catch (IOException) when (File.Exists(destination))
+                            {
+                                destination = Path.Combine(dropDir, Path.GetFileNameWithoutExtension(safeName) + "_" + Guid.NewGuid().ToString("N")[..8] + Path.GetExtension(safeName));
+                            }
                         }
                     }
-
-                    byte[] resp = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
-                    stream.Write(resp, 0, resp.Length);
-                    OnLog?.Invoke($"📥 File received & saved: {safeName} in Downloads\\AirGlide_Drop");
+                    finally
+                    {
+                        if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+                    }
+                    byte[] response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
+                    stream.Write(response, 0, response.Length);
+                    OnLog?.Invoke($"File saved to Downloads/AirGlide_Drop/{safeName}");
                 }
                 catch (Exception ex)
                 {
@@ -617,6 +826,17 @@ namespace AirGlideDesktop
         {
             while (!token.IsCancellationRequested)
             {
+                lock (_lock)
+                {
+                    if (ActiveDeviceId != null && (DateTime.UtcNow - _lastSeenUtc).TotalSeconds > ControllerTimeoutSeconds)
+                    {
+                        if (_lockOnDisconnect) NativeInput.LockWorkStation();
+                        _lockOnDisconnect = false;
+                        ActiveDeviceId = null;
+                        Devices.Clear();
+                        NativeInput.ReleaseAllHeldInputs();
+                    }
+                }
                 try { SendBeacons(); } catch { }
 
                 try { await Task.Delay(1500, token); }
@@ -716,6 +936,26 @@ namespace AirGlideDesktop
             List<(IPAddress Ip, IPAddress Mask)> lan = GetLanAddresses();
             if (lan.Count > 0) return lan[0].Ip.ToString();
             return "127.0.0.1";
+        }
+
+        public static string GetActiveLanMac()
+        {
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    byte[] bytes = ni.GetPhysicalAddress().GetAddressBytes();
+                    if (bytes.Length == 6)
+                    {
+                        return BitConverter.ToString(bytes).Replace("-", "");
+                    }
+                }
+            }
+            catch { }
+            return "";
         }
     }
 }

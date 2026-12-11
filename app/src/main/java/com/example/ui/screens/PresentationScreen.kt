@@ -88,7 +88,7 @@ fun PresentationScreen(
 
     val minutes = elapsedSeconds / 60
     val seconds = elapsedSeconds % 60
-    val timeFormatted = String.format("%02d:%02d", minutes, seconds)
+    val timeFormatted = String.format(java.util.Locale.getDefault(), "%02d:%02d", minutes, seconds)
 
     val laserPulse = rememberInfiniteTransition(label = "laser_pulse")
     val laserAlpha by laserPulse.animateFloat(
@@ -130,6 +130,7 @@ fun PresentationScreen(
                 Text("Back", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = WhitePrimary)
             }
 
+            com.example.ui.components.HelpButton("Presentation", "Open your slides on Windows. Use Previous and Next to change slides, Start for F5, and Exit for Escape. Black and White blank the slide. Hold the pointer control and tilt the phone to move the cursor. The timer tracks your presentation.")
             // Live Timer & Status Display
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -256,9 +257,12 @@ fun PresentationScreen(
                         onPress = {
                             isLaserActive = true
                             onToggleLaserPointer(true)
-                            tryAwaitRelease()
-                            isLaserActive = false
-                            onToggleLaserPointer(false)
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                isLaserActive = false
+                                onToggleLaserPointer(false)
+                            }
                         }
                     )
                 },

@@ -104,7 +104,11 @@ class EngineTests(unittest.TestCase):
 
 
 class NetworkEndToEnd(unittest.TestCase):
-    def test_real_udp_roundtrip(self):
+    def test_real_udp_roundtrip_and_http_endpoints(self):
+        import json
+        import tempfile
+        import urllib.request
+
         port = 55055
         backend = ar.DryRunInput()
         engine = ar.ReceiverEngine(backend, port=port, log=lambda m: None)
@@ -112,20 +116,61 @@ class NetworkEndToEnd(unittest.TestCase):
         try:
             phone = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             phone.settimeout(2)
-            # heartbeat -> ACK
+            # heartbeat -> ACK (includes :S<displayCount>:C<ctx>:O<os>:M<mac>)
             phone.sendto(b"P:abcd1234:Test Phone", ("127.0.0.1", port))
             data, _ = phone.recvfrom(512)
-            self.assertTrue(data.decode().startswith("AIRGLIDE_ACK"))
+            ack = data.decode()
+            self.assertTrue(ack.startswith("AIRGLIDE_ACK"))
+            self.assertIn(":S1:", ack)
+            self.assertIn(":C", ack)
+            self.assertIn(":O", ack)
+            # app context classifier
+            self.assertEqual(ar.classify_app_context("Google Chrome"), "BROWSER")
+            self.assertEqual(ar.classify_app_context("vlc"), "MEDIA")
+            self.assertEqual(ar.classify_app_context("powerpnt"), "SLIDES")
+            self.assertEqual(ar.classify_app_context("code"), "EDITOR")
+            self.assertEqual(ar.classify_app_context("explorer"), "GENERAL")
             # discovery ping -> offer
             phone.sendto(b"AIRGLIDE_DISCOVERY_PING", ("127.0.0.1", port))
             data, _ = phone.recvfrom(512)
             self.assertTrue(data.decode().startswith("AIRGLIDE_SERVER_OFFER:"))
-            # input
+            # input including multi-monitor N & O
             phone.sendto(b"M:7,8:abcd1234", ("127.0.0.1", port))
             phone.sendto(b"C:L:abcd1234", ("127.0.0.1", port))
+            phone.sendto(b"N:0.2500,0.5000,2:abcd1234", ("127.0.0.1", port))
+            phone.sendto(b"O:0.1000,0.9000,R,0:abcd1234", ("127.0.0.1", port))
             time.sleep(0.4)
-            self.assertEqual(backend.calls, [("move", 7, 8), ("click", "L")])
+            self.assertEqual(
+                backend.calls,
+                [
+                    ("move", 7, 8),
+                    ("click", "L"),
+                    ("move_abs", 0.25, 0.5, 2),
+                    ("click_abs", 0.1, 0.9, "R", 0),
+                ],
+            )
             phone.close()
+
+            # HTTP endpoints on port + 1 while authorized via loopback
+            base = f"http://127.0.0.1:{port + 1}"
+            with urllib.request.urlopen(f"{base}/clipboard", timeout=2) as resp:
+                self.assertEqual(resp.status, 200)
+
+            with tempfile.NamedTemporaryFile(delete=False) as tf:
+                tf.write(b"airglide-outgoing-payload")
+                tf_path = tf.name
+            try:
+                fid = engine.add_outgoing_file(tf_path)
+                self.assertTrue(bool(fid))
+                with urllib.request.urlopen(f"{base}/outgoing/list", timeout=2) as resp:
+                    items = json.loads(resp.read().decode())
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["id"], fid)
+                with urllib.request.urlopen(f"{base}/outgoing/file?id={fid}", timeout=2) as resp:
+                    self.assertEqual(resp.read(), b"airglide-outgoing-payload")
+            finally:
+                if os.path.exists(tf_path):
+                    os.unlink(tf_path)
         finally:
             engine.stop()
 

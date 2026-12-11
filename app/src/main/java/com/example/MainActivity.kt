@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -53,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.AppNavTab
-import com.example.model.AppRole
 import com.example.model.AppScreen
 import com.example.ui.dialogs.DesktopScriptDialog
 import com.example.ui.dialogs.InstallOnLaptopDialog
@@ -63,14 +65,17 @@ import com.example.ui.screens.DeckScreen
 import com.example.ui.screens.DeviceConnectivityScreen
 import com.example.ui.screens.EcosystemScreen
 import com.example.ui.screens.HelpScreen
-import com.example.ui.screens.HostReceiverScreen
 import com.example.ui.screens.HubSettingsScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ScreenDigitizerScreen
 import com.example.ui.screens.ThemesScreen
 import com.example.ui.theme.AirGlideTheme
 import com.example.ui.theme.BorderDark
 import com.example.ui.theme.GrayMuted
 import com.example.ui.theme.GraySecondary
+import com.example.ui.theme.LocalKineticChroma
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.TrueBlack
 import com.example.ui.theme.WhitePrimary
 import com.example.viewmodel.AirGlideViewModel
@@ -86,20 +91,43 @@ class MainActivity : ComponentActivity() {
         // Keep screen awake while mouse controller is in use
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        handleDeepLinkIntent(intent)
+
         setContent {
-            AirGlideTheme(darkTheme = true) {
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            AirGlideTheme(
+                darkTheme = true,
+                connectionMode = state.connectionMode,
+                isLiveConnected = state.isLiveConnected,
+                isActionActive = state.dragLockActive || state.showScreenDigitizer || state.isAirMotionActive,
+                selectedTheme = state.selectedTheme
+            ) {
                 AirGlideApp(viewModel = viewModel)
             }
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event?.repeatCount == 0 && viewModel.onVolumeUp()) {
-                return true
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val data = intent?.dataString ?: return
+        if (data.startsWith("airglide://pair", ignoreCase = true)) {
+            if (viewModel.connectFromPairingInput(data)) {
+                viewModel.completeOnboarding()
             }
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event?.repeatCount == 0 && viewModel.onVolumeDown()) {
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (viewModel.shouldHandleVolumeButtons()) {
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                if (event?.repeatCount == 0) {
+                    if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) viewModel.onVolumeUp()
+                    else viewModel.onVolumeDown()
+                }
                 return true
             }
         }
@@ -107,14 +135,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (viewModel.uiState.value.useVolumeButtonsForNavigation) {
-                return true
-            }
-        }
+        if (viewModel.shouldHandleVolumeButtons() &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) return true
         return super.onKeyUp(keyCode, event)
     }
 
+    override fun onPause() {
+        viewModel.releaseRemoteInputs()
+        super.onPause()
+    }
     override fun onResume() {
         super.onResume()
         viewModel.refreshHardwareStatus()
@@ -125,6 +154,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AirGlideApp(viewModel: AirGlideViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     var showScriptDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
@@ -136,175 +166,116 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
     ) { permissions ->
         val granted = permissions.values.all { it }
         if (granted) {
-            viewModel.scanBluetoothDevices()
+            viewModel.onBluetoothPermissionsGranted()
         }
     }
 
-    // Always ensure the mobile app defaults to Controller mode and Trackpad screen
-    LaunchedEffect(Unit) {
-        viewModel.setRole(AppRole.CONTROLLER)
-        viewModel.navigateTo(AppScreen.TRACKPAD)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            btPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN
-                )
-            )
+    androidx.activity.compose.BackHandler(enabled = uiState.showScreenDigitizer || uiState.currentScreen == AppScreen.DEVICE_CONNECTION || uiState.activeTab != AppNavTab.ECOSYSTEM) {
+        when {
+            uiState.showScreenDigitizer -> viewModel.openScreenDigitizer(false)
+            uiState.currentScreen == AppScreen.DEVICE_CONNECTION -> viewModel.navigateTo(AppScreen.TRACKPAD)
+            else -> viewModel.selectTab(AppNavTab.ECOSYSTEM)
         }
     }
-
     val cyanAccent = Color(0xFF06B6D4)
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = TrueBlack,
         bottomBar = {
-            // Modern bottom tab navigation (auto-hides in Mousepad mode to prevent palm mis-touches, or when keyboard is active)
-            if (!uiState.isKeyboardOpen && 
-                uiState.activeTab != AppNavTab.TRACKPAD && 
-                uiState.currentScreen != AppScreen.DEVICE_CONNECTION) {
+            // Keep Files and Mousepad tabs directly accessible; hide during onboarding, keyboard, mirror, or connection modal.
+            if (uiState.hasCompletedOnboarding &&
+                !uiState.isKeyboardOpen &&
+                uiState.currentScreen != AppScreen.DEVICE_CONNECTION &&
+                !uiState.showScreenDigitizer
+            ) {
+                val chroma = LocalKineticChroma.current
                 NavigationBar(
-                    containerColor = Color(0xFF10131B),
-                    tonalElevation = 8.dp
+                    containerColor = ObsidianSurface,
+                    tonalElevation = 0.dp
                 ) {
-                    // 1. Mousepad
-                    NavigationBarItem(
-                        selected = uiState.activeTab == AppNavTab.TRACKPAD,
-                        onClick = { viewModel.selectTab(AppNavTab.TRACKPAD) },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Mouse,
-                                contentDescription = "Mousepad",
-                                tint = if (uiState.activeTab == AppNavTab.TRACKPAD) cyanAccent else GrayMuted
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Mousepad",
-                                fontSize = 11.sp,
-                                fontWeight = if (uiState.activeTab == AppNavTab.TRACKPAD) FontWeight.Bold else FontWeight.Normal,
-                                color = if (uiState.activeTab == AppNavTab.TRACKPAD) cyanAccent else GraySecondary
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFF1E293B)
-                        )
+                    val destinations = listOf(
+                        Triple(AppNavTab.TRACKPAD, "Mousepad", Icons.Default.Mouse),
+                        Triple(AppNavTab.ECOSYSTEM, "Files", Icons.Default.Sync),
+                        Triple(AppNavTab.DECK, "Tools", Icons.Default.Dashboard),
+                        Triple(AppNavTab.THEMES, "Themes", Icons.Default.Palette),
+                        Triple(AppNavTab.SETTINGS, "Settings", Icons.Default.Settings)
                     )
-
-                    // 2. Stream Deck & Tools
-                    NavigationBarItem(
-                        selected = uiState.activeTab == AppNavTab.DECK,
-                        onClick = { viewModel.selectTab(AppNavTab.DECK) },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Dashboard,
-                                contentDescription = "Deck",
-                                tint = if (uiState.activeTab == AppNavTab.DECK) cyanAccent else GrayMuted
+                    destinations.forEach { (tab, title, icon) ->
+                        NavigationBarItem(
+                            selected = uiState.activeTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            icon = {
+                                if (tab == AppNavTab.ECOSYSTEM && uiState.outgoingDesktopFiles.isNotEmpty()) {
+                                    BadgedBox(badge = { Badge { Text("${uiState.outgoingDesktopFiles.size}") } }) {
+                                        Icon(icon, contentDescription = title)
+                                    }
+                                } else {
+                                    Icon(icon, contentDescription = title)
+                                }
+                            },
+                            label = { Text(title, maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = chroma.primaryAccent,
+                                selectedTextColor = chroma.primaryAccent,
+                                indicatorColor = chroma.badgeBg,
+                                unselectedIconColor = GraySecondary,
+                                unselectedTextColor = GraySecondary
                             )
-                        },
-                        label = {
-                            Text(
-                                text = "Deck",
-                                fontSize = 11.sp,
-                                fontWeight = if (uiState.activeTab == AppNavTab.DECK) FontWeight.Bold else FontWeight.Normal,
-                                color = if (uiState.activeTab == AppNavTab.DECK) cyanAccent else GraySecondary
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFF1E293B)
                         )
-                    )
-
-                    // 3. Ecosystem
-                    NavigationBarItem(
-                        selected = uiState.activeTab == AppNavTab.ECOSYSTEM,
-                        onClick = { viewModel.selectTab(AppNavTab.ECOSYSTEM) },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Sync,
-                                contentDescription = "Ecosystem",
-                                tint = if (uiState.activeTab == AppNavTab.ECOSYSTEM) cyanAccent else GrayMuted
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Ecosystem",
-                                fontSize = 11.sp,
-                                fontWeight = if (uiState.activeTab == AppNavTab.ECOSYSTEM) FontWeight.Bold else FontWeight.Normal,
-                                color = if (uiState.activeTab == AppNavTab.ECOSYSTEM) cyanAccent else GraySecondary
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFF1E293B)
-                        )
-                    )
-
-                    // 4. Themes
-                    NavigationBarItem(
-                        selected = uiState.activeTab == AppNavTab.THEMES,
-                        onClick = { viewModel.selectTab(AppNavTab.THEMES) },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Palette,
-                                contentDescription = "Themes",
-                                tint = if (uiState.activeTab == AppNavTab.THEMES) cyanAccent else GrayMuted
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Themes",
-                                fontSize = 11.sp,
-                                fontWeight = if (uiState.activeTab == AppNavTab.THEMES) FontWeight.Bold else FontWeight.Normal,
-                                color = if (uiState.activeTab == AppNavTab.THEMES) cyanAccent else GraySecondary
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFF1E293B)
-                        )
-                    )
-
-                    // 5. Settings
-                    NavigationBarItem(
-                        selected = uiState.activeTab == AppNavTab.SETTINGS,
-                        onClick = { viewModel.selectTab(AppNavTab.SETTINGS) },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = if (uiState.activeTab == AppNavTab.SETTINGS) cyanAccent else GrayMuted
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Settings",
-                                fontSize = 11.sp,
-                                fontWeight = if (uiState.activeTab == AppNavTab.SETTINGS) FontWeight.Bold else FontWeight.Normal,
-                                color = if (uiState.activeTab == AppNavTab.SETTINGS) cyanAccent else GraySecondary
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFF1E293B)
-                        )
-                    )
+                    }
                 }
             }
         }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(TrueBlack)
+            modifier = (if (uiState.showScreenDigitizer) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            }).background(ObsidianBg)
         ) {
-            if (uiState.showScreenDigitizer) {
+            if (!uiState.hasCompletedOnboarding) {
+                OnboardingScreen(
+                    state = uiState,
+                    onSelectMode = { mode -> viewModel.setConnectionMode(mode) },
+                    onScanBluetooth = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermissionLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                        } else {
+                            viewModel.scanBluetoothDevices()
+                        }
+                    },
+                    onSelectDiscoveredHost = { host -> viewModel.connectToDiscoveredHost(host) },
+                    onConnectBluetooth = { device -> viewModel.connectBluetooth(device) },
+                    onPairLink = { raw -> viewModel.connectFromPairingInput(raw) },
+                    onOpenInstallReceiver = { showInstallOnLaptopDialog = true },
+                    onRefreshDiscovery = {
+                        viewModel.refreshHardwareStatus()
+                        viewModel.triggerDiscoveryScan()
+                    },
+                    onContinueToMousepad = { mode -> viewModel.completeOnboarding(mode) }
+                )
+            } else if (uiState.showScreenDigitizer) {
                 ScreenDigitizerScreen(
                     state = uiState,
                     onBack = { viewModel.openScreenDigitizer(false) },
-                    onAbsoluteMove = { u, v -> viewModel.onAbsoluteMove(u, v) },
-                    onAbsoluteClick = { u, v, btn -> viewModel.onAbsoluteClick(u, v, btn) },
+                    onAbsoluteMove = { u, v, disp -> viewModel.onAbsoluteMove(u, v, disp) },
+                    onAbsoluteClick = { u, v, btn, disp -> viewModel.onAbsoluteClick(u, v, btn, disp) },
+                    onMirrorScroll = { delta -> viewModel.onScroll(delta) },
+                    onLeftDown = { viewModel.onLeftDown() },
+                    onLeftUp = { viewModel.onLeftUp() },
                     onSafetyClear = { viewModel.sendSafetyClear() },
-                    onToggleLiveMirror = { viewModel.toggleLiveMirror() }
+                    onToggleLiveMirror = { viewModel.toggleLiveMirror() },
+                    onSelectDisplay = { disp -> viewModel.selectMirrorDisplay(disp) },
+                    onKeyPress = { key -> viewModel.onKeyPress(key) },
+                    onSendText = { text -> viewModel.onTextEntered(text) },
+                    onUpdateQuickKeys = { keys -> viewModel.updateQuickKeys(keys) },
+                    onResetQuickKeys = { viewModel.resetQuickKeys() },
+                    bluetoothMirrorFrames = viewModel.bluetoothMirrorFrames,
+                    onRequestBluetoothMirrorFrame = { disp -> viewModel.requestBluetoothMirrorFrame(disp) }
                 )
             } else if (uiState.currentScreen == AppScreen.DEVICE_CONNECTION) {
                 DeviceConnectivityScreen(
@@ -313,9 +284,11 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                     onConnectToIp = { ip, port ->
                         viewModel.setTargetHostIp(ip)
                         viewModel.setTargetPort(port)
+                        viewModel.navigateTo(AppScreen.TRACKPAD)
                     },
                     onSelectDiscoveredHost = { host ->
                         viewModel.connectToDiscoveredHost(host)
+                        viewModel.navigateTo(AppScreen.TRACKPAD)
                     },
                     onDisconnect = { viewModel.disconnectFromDevice() },
                     onSelectHistoryDevice = { historyItem ->
@@ -323,73 +296,85 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                         viewModel.setTargetPort(historyItem.port)
                     },
                     onDeleteHistoryItem = { item -> viewModel.removeHistoryItem(item) },
-                    onSelectHostActiveDevice = { devId -> viewModel.selectHostActiveDevice(devId) },
                     onOpenCompanionScript = { showScriptDialog = true },
                     onRefreshHardware = {
                         viewModel.refreshHardwareStatus()
                         viewModel.triggerDiscoveryScan()
                     },
                     onSelectConnectionMode = { mode -> viewModel.setConnectionMode(mode) },
-                    onScanBluetooth = { viewModel.scanBluetoothDevices() },
+                    onScanBluetooth = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermissionLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                        } else {
+                            viewModel.scanBluetoothDevices()
+                        }
+                    },
                     onConnectBluetooth = { device -> viewModel.connectBluetooth(device) },
                     onDisconnectBluetooth = { viewModel.disconnectBluetooth() },
-                    onOpenInstallOnLaptop = { showInstallOnLaptopDialog = true }
+                    onOpenInstallOnLaptop = { showInstallOnLaptopDialog = true },
+                    onPairDeepLink = { raw ->
+                        val ok = viewModel.connectFromPairingInput(raw)
+                        if (ok) viewModel.navigateTo(AppScreen.TRACKPAD)
+                        ok
+                    },
+                    onWakeDesktop = { mac, ip -> viewModel.wakeDesktop(mac, ip) }
                 )
             } else {
-                // Categorized Tab Pages
+                // Preserve selections and expanded sections while visiting other screens.
+                tabStateHolder.SaveableStateProvider(uiState.activeTab.name) {
                 when (uiState.activeTab) {
                     AppNavTab.TRACKPAD -> {
-                        if (uiState.role == AppRole.CONTROLLER) {
-                            ControllerScreen(
-                                state = uiState,
-                                onBackToHub = { viewModel.selectTab(AppNavTab.SETTINGS) },
-                                onPointerMove = { dx, dy -> viewModel.onPointerMove(dx, dy) },
-                                onScroll = { delta -> viewModel.onScroll(delta) },
-                                onLeftClick = { viewModel.onLeftClick() },
-                                onRightClick = { viewModel.onRightClick() },
-                                onMiddleClick = { viewModel.onMiddleClick() },
-                                onToggleDragLock = { viewModel.toggleDragLock() },
-                                onKeyPress = { key -> viewModel.onKeyPress(key) },
-                                onSendText = { text -> viewModel.onTextEntered(text) },
-                                onKeyboardTextChange = { text -> viewModel.setKeyboardText(text) },
-                                onToggleKeyboard = { viewModel.toggleKeyboard() },
-                                onDisconnect = { viewModel.disconnectFromDevice() },
-                                onLeftDown = { viewModel.onLeftDown() },
-                                onLeftUp = { viewModel.onLeftUp() },
-                                onZoom = { zoomIn -> viewModel.onZoom(zoomIn) },
-                                onWinTab = { viewModel.onWinTab() },
-                                onWinD = { viewModel.onWinD() },
-                                onAltTab = { viewModel.onAltTab() },
-                                onWinA = { viewModel.onWinA() },
-                                onOpenPresenter = {
-                                    viewModel.setDeckSubTab("PRESENT")
-                                    viewModel.selectTab(AppNavTab.DECK)
-                                },
-                                onOpenGamepad = {
-                                    viewModel.setDeckSubTab("GAMEPAD")
-                                    viewModel.selectTab(AppNavTab.DECK)
-                                },
-                                onOpenMediaRemote = {
-                                    viewModel.setDeckSubTab("MEDIA")
-                                    viewModel.selectTab(AppNavTab.DECK)
-                                },
-                                onToggleAirMotion = { viewModel.toggleAirMotion() },
-                                onJumpDisplay = { viewModel.jumpDisplay() },
-                                onSwitchTab = { dir -> viewModel.switchTab(dir) },
-                                onSetAutoScrollSpeed = { spd -> viewModel.setAutoScrollSpeed(spd) },
-                                onStopAutoScroll = { viewModel.stopAutoScroll() },
-                                onUpdateQuickKeys = { keys -> viewModel.updateQuickKeys(keys) },
-                                onResetQuickKeys = { viewModel.resetQuickKeys() },
-                                onOpenFullHelp = { showFullHelpDialog = true },
-                                onTriggerAction = { act -> viewModel.triggerAction(act) },
-                                onOpenScreenDigitizer = { viewModel.openScreenDigitizer(true) }
-                            )
-                        } else {
-                            HostReceiverScreen(
-                                state = uiState,
-                                onSelectActiveDevice = { devId -> viewModel.selectHostActiveDevice(devId) }
-                            )
-                        }
+                        ControllerScreen(
+                            state = uiState,
+                            onBackToHub = { viewModel.selectTab(AppNavTab.ECOSYSTEM) },
+                            onPointerMove = { dx, dy -> viewModel.onPointerMove(dx, dy) },
+                            onScroll = { delta -> viewModel.onScroll(delta) },
+                            onLeftClick = { viewModel.onLeftClick() },
+                            onRightClick = { viewModel.onRightClick() },
+                            onMiddleClick = { viewModel.onMiddleClick() },
+                            onToggleDragLock = { viewModel.toggleDragLock() },
+                            onKeyPress = { key -> viewModel.onKeyPress(key) },
+                            onSendText = { text -> viewModel.onTextEntered(text) },
+                            onKeyboardTextChange = { text -> viewModel.setKeyboardText(text) },
+                            onToggleKeyboard = { viewModel.toggleKeyboard() },
+                            onDisconnect = { viewModel.disconnectFromDevice() },
+                            onLeftDown = { viewModel.onLeftDown() },
+                            onLeftUp = { viewModel.onLeftUp() },
+                            onZoom = { zoomIn -> viewModel.onZoom(zoomIn) },
+                            onWinTab = { viewModel.onWinTab() },
+                            onWinD = { viewModel.onWinD() },
+                            onAltTab = { viewModel.onAltTab() },
+                            onWinA = { viewModel.onWinA() },
+                            onOpenPresenter = {
+                                viewModel.setDeckSubTab("PRESENT")
+                                viewModel.selectTab(AppNavTab.DECK)
+                            },
+                            onOpenGamepad = {
+                                viewModel.setDeckSubTab("GAMEPAD")
+                                viewModel.selectTab(AppNavTab.DECK)
+                            },
+                            onOpenMediaRemote = {
+                                viewModel.setDeckSubTab("MEDIA")
+                                viewModel.selectTab(AppNavTab.DECK)
+                            },
+                            onToggleAirMotion = { viewModel.toggleAirMotion() },
+                            onJumpDisplay = { viewModel.jumpDisplay() },
+                            onSwitchTab = { dir -> viewModel.switchTab(dir) },
+                            onSetAutoScrollSpeed = { spd -> viewModel.setAutoScrollSpeed(spd) },
+                            onStopAutoScroll = { viewModel.stopAutoScroll() },
+                            onUpdateQuickKeys = { keys -> viewModel.updateQuickKeys(keys) },
+                            onResetQuickKeys = { viewModel.resetQuickKeys() },
+                            onOpenFullHelp = { showFullHelpDialog = true },
+                            onTriggerAction = { act -> viewModel.triggerAction(act) },
+                            onOpenScreenDigitizer = { viewModel.openScreenDigitizer(true) },
+                            onOpenConnections = { viewModel.navigateTo(AppScreen.DEVICE_CONNECTION) },
+                            onSwitchConnectionMode = { mode -> viewModel.setConnectionMode(mode) },
+                            onOpenMirrorOnDisplay = { disp ->
+                                viewModel.selectMirrorDisplay(disp)
+                                viewModel.openScreenDigitizer(true)
+                            },
+                            onWakeDesktop = { viewModel.wakeDesktop() }
+                        )
                     }
 
                     AppNavTab.DECK -> {
@@ -415,6 +400,8 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                                 if (active != uiState.isAirMotionActive) viewModel.toggleAirMotion()
                             },
                             onGamepadButton = { btn -> viewModel.sendGamepadInput(btn) },
+                            onSelectGamepadPreset = { preset -> viewModel.selectGamepadPreset(preset) },
+                            onBindGamepadButton = { btnId, keyCode -> viewModel.updateGamepadButtonBinding(btnId, keyCode) },
                             onMediaPlayPause = { viewModel.mediaPlayPause() },
                             onMediaNext = { viewModel.mediaNext() },
                             onMediaPrev = { viewModel.mediaPrev() },
@@ -431,9 +418,18 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                         EcosystemScreen(
                             state = uiState,
                             onSyncClipboard = { text -> viewModel.syncClipboardToPc(text) },
+                            onPullClipboard = { viewModel.pullClipboardFromLaptop(context) },
                             onUploadFile = { uri -> viewModel.uploadFileToPc(uri, context.contentResolver) },
-                            onToggleWalkAwayLock = { viewModel.toggleWalkAwayLock() },
-                            onUnlockPc = { viewModel.onKeyPress("ENTER") }
+                            onRefreshIncomingFiles = { viewModel.refreshIncomingFilesFromLaptop() },
+                            onDownloadIncomingFile = { file -> viewModel.downloadFileFromLaptop(file) },
+                            onOpenMousepad = { viewModel.selectTab(AppNavTab.TRACKPAD) },
+                            onConnect = { viewModel.navigateTo(AppScreen.DEVICE_CONNECTION) },
+                            onSwitchMode = { mode -> viewModel.setConnectionMode(mode) },
+                            onOpenMirrorOnDisplay = { disp ->
+                                viewModel.selectMirrorDisplay(disp)
+                                viewModel.openScreenDigitizer(true)
+                            },
+                            onWakeDesktop = { viewModel.wakeDesktop() }
                         )
                     }
 
@@ -463,15 +459,28 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                             onConnectToDiscoveredHost = { host -> viewModel.connectToDiscoveredHost(host) },
                             onDisconnect = { viewModel.disconnectFromDevice() },
                             onLayoutChange = { l -> viewModel.setLayout(l) },
-                            onRoleChange = { r -> viewModel.setRole(r) },
                             onSelectConnectionMode = { mode -> viewModel.setConnectionMode(mode) },
-                            onScanBluetooth = { viewModel.scanBluetoothDevices() },
+                            onScanBluetooth = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermissionLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                        } else {
+                            viewModel.scanBluetoothDevices()
+                        }
+                    },
                             onConnectBluetooth = { device -> viewModel.connectBluetooth(device) },
                             onDisconnectBluetooth = { viewModel.disconnectBluetooth() },
                             onOpenMousepad = { viewModel.selectTab(AppNavTab.TRACKPAD) },
-                            onOpenInstallOnLaptop = { showInstallOnLaptopDialog = true }
+                            onOpenInstallOnLaptop = { showInstallOnLaptopDialog = true },
+                            onToggleWalkAwayLock = { viewModel.toggleWalkAwayLock() },
+                            onToggleAutoFailover = { viewModel.toggleAutoFailover() },
+                            onToggleTelemetryCapsule = { viewModel.toggleTelemetryCapsule() },
+                            onToggleContextStrip = { viewModel.toggleContextStrip() },
+                            onToggleInertialScroll = { viewModel.toggleInertialScroll() },
+                            onReopenOnboarding = { viewModel.reopenOnboarding() },
+                            onOpenHelp = { showFullHelpDialog = true }
                         )
                     }
+                }
                 }
             }
         }
@@ -496,7 +505,7 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Gesture & Shortcut Guide",
+                            text = "AirGlide guide",
                             fontWeight = FontWeight.Bold,
                             color = WhitePrimary,
                             fontSize = 16.sp
@@ -528,7 +537,13 @@ fun AirGlideApp(viewModel: AirGlideViewModel) {
             onBeamBluetooth = { ctx -> viewModel.beamReceiverViaBluetooth(ctx) },
             onSaveToDownloads = { ctx -> viewModel.saveReceiverToPhoneDownloads(ctx) },
             onShareGeneric = { ctx -> viewModel.shareReceiverGeneric(ctx) },
-            onScanBluetooth = { viewModel.scanBluetoothDevices() },
+            onScanBluetooth = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermissionLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                        } else {
+                            viewModel.scanBluetoothDevices()
+                        }
+                    },
             onOpenTrackpad = {
                 viewModel.stopWifiDropServer()
                 showInstallOnLaptopDialog = false

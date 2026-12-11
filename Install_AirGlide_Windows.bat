@@ -46,7 +46,7 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\airglide.exe" 
 
 echo [5/5] Registering in Windows 'Installed Apps' (Settings / Control Panel)...
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v DisplayName /t REG_SZ /d "AirGlide Remote" /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v DisplayVersion /t REG_SZ /d "2.1.0" /f >nul 2>&1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v DisplayVersion /t REG_SZ /d "1.4.0" /f >nul 2>&1
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v Publisher /t REG_SZ /d "AirGlide" /f >nul 2>&1
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v DisplayIcon /t REG_SZ /d "%INSTALL_DIR%\AirGlide.ico,0" /f >nul 2>&1
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirGlide" /v InstallLocation /t REG_SZ /d "%INSTALL_DIR%" /f >nul 2>&1

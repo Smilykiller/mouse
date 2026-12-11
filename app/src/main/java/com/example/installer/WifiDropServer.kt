@@ -115,6 +115,12 @@ class WifiDropServer(
                 path == "/download/zip" -> {
                     serveZipDownload(context, out, clientIp)
                 }
+                path == "/download/python" -> {
+                    servePythonReceiver(context, out, clientIp)
+                }
+                path == "/download/unix" -> {
+                    serveUnixInstaller(out, _serverUrl.value)
+                }
                 else -> {
                     serveLandingPage(out, clientIp)
                 }
@@ -187,6 +193,44 @@ class WifiDropServer(
         _lastDownloadStatus.value = "✓ Accepted by $clientIp! Standalone archive downloaded."
     }
 
+    private fun servePythonReceiver(context: Context, out: OutputStream, clientIp: String) {
+        context.assets.open("receiver/airglide_receiver.py").use { input ->
+            val bytes = input.readBytes()
+            val header = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/x-python; charset=UTF-8\r\n" +
+                "Content-Disposition: attachment; filename=\"airglide_receiver.py\"\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.write(bytes)
+            out.flush()
+        }
+        _downloadCount.value += 1
+        _lastDownloadStatus.value = "✓ Python desktop receiver sent to $clientIp"
+    }
+
+    private fun serveUnixInstaller(out: OutputStream, baseUrl: String) {
+        val script = """
+#!/usr/bin/env bash
+set -e
+echo "Installing AirGlide Remote Receiver (Linux / macOS)..."
+mkdir -p "${'$'}HOME/.airglide"
+curl -fsSL "$baseUrl/download/python" -o "${'$'}HOME/.airglide/airglide_receiver.py"
+python3 -m pip install --user --quiet pynput pillow mss || python3 -m pip install pynput pillow mss || true
+echo "Starting AirGlide Receiver..."
+exec python3 "${'$'}HOME/.airglide/airglide_receiver.py"
+""".trimStart()
+        val bytes = script.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/x-shellscript; charset=UTF-8\r\n" +
+            "Content-Disposition: attachment; filename=\"install_airglide.sh\"\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
     private fun serveLandingPage(out: OutputStream, clientIp: String) {
         val html = """
 <!DOCTYPE html>
@@ -222,8 +266,9 @@ class WifiDropServer(
         <h1>AirGlide <span>Remote Receiver</span></h1>
         <p class="subtitle">Sent to this laptop (<b>$clientIp</b>). Tap accept below to install and start wireless trackpad & keyboard control.</p>
         
-        <a href="/download/exe" class="btn-primary">✅ Accept & Download Receiver (.exe)</a>
-        <a href="/download/zip" class="btn-secondary">📦 Download Complete Bundle (.zip)</a>
+        <a href="/download/exe" class="btn-primary">✅ Windows: Download Receiver (.exe)</a>
+        <a href="/download/zip" class="btn-secondary">📦 Windows Bundle (.zip)</a>
+        <a href="/download/python" class="btn-secondary">🐧 / 🍎 Linux &amp; macOS: airglide_receiver.py</a>
 
         <div class="steps">
             <div class="step">

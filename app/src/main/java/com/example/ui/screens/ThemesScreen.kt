@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,12 +41,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +60,10 @@ import com.example.ui.theme.GrayMuted
 import com.example.ui.theme.GraySecondary
 import com.example.ui.theme.TrueBlack
 import com.example.ui.theme.WhitePrimary
+import com.example.util.BitmapUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -74,37 +77,32 @@ fun ThemesScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    // Gallery Photo Picker launcher
+    // Gallery Photo Picker launcher — downscale off the main thread so huge camera photos don't OOM.
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            try {
-                val destFile = File(context.filesDir, "custom_trackpad_bg.jpg")
-                context.contentResolver.openInputStream(it)?.use { input ->
-                    destFile.outputStream().use { output ->
-                        input.copyTo(output)
+            scope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    val destFile = File(context.filesDir, "custom_trackpad_bg_${System.currentTimeMillis()}.jpg")
+                    if (BitmapUtils.saveScaledJpegFromUri(context, it, destFile, maxDimension = 1280)) {
+                        customImagePath?.let { old -> File(old).takeIf { f -> f != destFile && f.exists() }?.delete() }
+                        destFile.absolutePath
+                    } else {
+                        null
                     }
                 }
-                onSetCustomImage(destFile.absolutePath)
-            } catch (e: Exception) {
-                // handle error gracefully
+                if (savedPath != null) onSetCustomImage(savedPath)
             }
         }
     }
 
-    // Decode preview bitmap of custom image
+    // Decode downsampled preview thumbnail of custom image
     val customBitmap = remember(customImagePath) {
         if (!customImagePath.isNullOrBlank()) {
-            val file = File(customImagePath)
-            if (file.exists()) {
-                try {
-                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                } catch (e: Exception) {
-                    null
-                }
-            } else null
+            BitmapUtils.decodeSampledBitmapFromFile(customImagePath, maxWidth = 480, maxHeight = 240)
         } else null
     }
 
@@ -116,65 +114,8 @@ fun ThemesScreen(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Top Header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0284C7).copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Palette,
-                    contentDescription = null,
-                    tint = Color(0xFF38BDF8),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Layout & Pad Designs",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WhitePrimary
-                )
-                Text(
-                    text = "Configure control ergonomics and choose unique surface styles",
-                    fontSize = 12.sp,
-                    color = GraySecondary
-                )
-            }
-        }
-
-        // ==============================================================
-        // 1. TOUCHPAD CONTROL LAYOUT (Moved from trackpad for clean screen)
-        // ==============================================================
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = null,
-                tint = Color(0xFF38BDF8),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "TOUCHPAD CONTROL LAYOUT",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = GrayMuted,
-                letterSpacing = 1.sp
-            )
-        }
-
-        // Layout Cards
+        com.example.ui.components.PageHeading("Themes", "Choose a control layout, a color theme or your own photo. Changes apply to the mousepad immediately and are saved for your next visit.")
+        com.example.ui.components.SectionCard("Touchpad layout", currentLayout.label) {        // Layout Cards
         LayoutSelectorCard(
             title = "Split Layout",
             subtitle = "Large trackpad + dedicated scroll strip + twin bottom click boxes",
@@ -204,7 +145,8 @@ fun ThemesScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // ==============================================================
+        }
+        com.example.ui.components.SectionCard("Photo background", "Choose an image from your phone") {        // ==============================================================
         // 2. CUSTOM PHOTO BACKGROUND
         // ==============================================================
         Row(
@@ -326,7 +268,8 @@ fun ThemesScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // ==============================================================
+        }
+        com.example.ui.components.SectionCard("Color themes", currentTheme.title, initiallyExpanded = true) {        // ==============================================================
         // 3. MOUSE PAD THEMES
         // ==============================================================
         Row(
@@ -371,6 +314,7 @@ fun ThemesScreen(
                 isSelected = isSelected,
                 onSelect = { onSelectTheme(theme) }
             )
+        }
         }
     }
 }

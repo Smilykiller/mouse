@@ -41,11 +41,6 @@ enum class TouchpadLayout(val label: String, val description: String) {
     GESTURE("Gesture Surface", "Full-screen gesture pad with tap-to-click & two-finger scroll")
 }
 
-enum class AppRole(val label: String) {
-    CONTROLLER("Mobile Controller"),
-    HOST("Host Receiver")
-}
-
 enum class ConnectionMode(val label: String) {
     WIFI_UDP("Wi-Fi / Hotspot (UDP)"),
     BLUETOOTH("Bluetooth")
@@ -70,8 +65,8 @@ sealed class RemoteCommand {
     data class ClipboardSync(val base64Text: String) : RemoteCommand()
     data class TabSwitch(val direction: Int) : RemoteCommand()
     data class Presence(val deviceId: String, val deviceName: String) : RemoteCommand()
-    data class AbsoluteMove(val u: Float, val v: Float) : RemoteCommand()
-    data class AbsoluteClick(val u: Float, val v: Float, val button: String = "L") : RemoteCommand()
+    data class AbsoluteMove(val u: Float, val v: Float, val displayIndex: Int = 1) : RemoteCommand()
+    data class AbsoluteClick(val u: Float, val v: Float, val button: String = "L", val displayIndex: Int = 1) : RemoteCommand()
     object SafetyClear : RemoteCommand()
     object Disconnect : RemoteCommand()
 
@@ -88,8 +83,16 @@ sealed class RemoteCommand {
             is DisplayJump -> "J:$target:$deviceId"
             is ClipboardSync -> "B:$base64Text:$deviceId"
             is TabSwitch -> "W:$direction:$deviceId"
-            is AbsoluteMove -> "N:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)}:$deviceId"
-            is AbsoluteClick -> "O:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)},$button:$deviceId"
+            is AbsoluteMove -> if (displayIndex == 1) {
+                "N:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)}:$deviceId"
+            } else {
+                "N:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)},$displayIndex:$deviceId"
+            }
+            is AbsoluteClick -> if (displayIndex == 1) {
+                "O:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)},$button:$deviceId"
+            } else {
+                "O:${String.format(java.util.Locale.US, "%.4f", u)},${String.format(java.util.Locale.US, "%.4f", v)},$button,$displayIndex:$deviceId"
+            }
             is SafetyClear -> "Q:clear:$deviceId"
             is Presence -> "P:$deviceId:${deviceName.replace(":", "-")}"
             is Disconnect -> "X:bye:$deviceId"
@@ -97,27 +100,64 @@ sealed class RemoteCommand {
     }
 }
 
+enum class DesktopOs(val code: String, val label: String) {
+    WIN("WIN", "Windows"),
+    MAC("MAC", "macOS"),
+    LINUX("LINUX", "Linux"),
+    UNKNOWN("DESKTOP", "Desktop");
+
+    companion object {
+        fun fromCode(raw: String?): DesktopOs = when (raw?.trim()?.uppercase()) {
+            "WIN", "WINDOWS" -> WIN
+            "MAC", "MACOS", "DARWIN" -> MAC
+            "LINUX" -> LINUX
+            else -> UNKNOWN
+        }
+    }
+}
+
+enum class AppContextCategory(val label: String) {
+    BROWSER("Browser"),
+    MEDIA("Media"),
+    SLIDES("Presentation"),
+    EDITOR("Code & Docs"),
+    GENERAL("Desktop");
+
+    companion object {
+        fun fromCode(raw: String?): AppContextCategory = when (raw?.trim()?.uppercase()) {
+            "BROWSER" -> BROWSER
+            "MEDIA" -> MEDIA
+            "SLIDES" -> SLIDES
+            "EDITOR" -> EDITOR
+            else -> GENERAL
+        }
+    }
+}
+
+data class PairDeepLink(
+    val ip: String,
+    val port: Int = 5055,
+    val hostName: String = "Laptop",
+    val os: DesktopOs = DesktopOs.UNKNOWN,
+    val macAddress: String = ""
+)
+
 data class DiscoveredHost(
     val hostName: String,
     val ipAddress: String,
     val port: Int = 5055,
-    val lastSeenMs: Long = System.currentTimeMillis()
-)
-
-data class ConnectedDevice(
-    val deviceId: String,
-    val deviceName: String,
-    val ipAddress: String,
     val lastSeenMs: Long = System.currentTimeMillis(),
-    val packetsReceived: Long = 0L,
-    val isActiveSelected: Boolean = false
+    val os: DesktopOs = DesktopOs.UNKNOWN,
+    val macAddress: String = ""
 )
 
 data class DeviceHistoryItem(
     val name: String,
     val ipAddress: String,
     val port: Int = 5055,
-    val lastUsedMs: Long = System.currentTimeMillis()
+    val lastUsedMs: Long = System.currentTimeMillis(),
+    val os: DesktopOs = DesktopOs.UNKNOWN,
+    val macAddress: String = ""
 )
 
 enum class InstallTargetType(val label: String) {
@@ -139,8 +179,79 @@ data class LaptopTelemetry(
     val ramPct: Int = 0,
     val screenWidth: Int = 1920,
     val screenHeight: Int = 1080,
+    val displayCount: Int = 1,
+    val activeContext: AppContextCategory = AppContextCategory.GENERAL,
+    val desktopOs: DesktopOs = DesktopOs.UNKNOWN,
+    val macAddress: String = "",
     val lastUpdatedMs: Long = 0L
 )
+
+data class OutgoingDesktopFile(
+    val id: String,
+    val name: String,
+    val size: Long
+)
+
+object GamepadPresets {
+    val BUTTON_ORDER = listOf("UP", "DOWN", "LEFT", "RIGHT", "A", "B", "X", "Y", "LB", "RB", "START", "SELECT")
+
+    val DEFAULT_MAP: Map<String, String> = mapOf(
+        "UP" to "UP",
+        "DOWN" to "DOWN",
+        "LEFT" to "LEFT",
+        "RIGHT" to "RIGHT",
+        "A" to "SPACE",
+        "B" to "ESC",
+        "X" to "Z",
+        "Y" to "X",
+        "LB" to "Q",
+        "RB" to "E",
+        "START" to "ENTER",
+        "SELECT" to "TAB"
+    )
+
+    val WASD_FPS_MAP: Map<String, String> = mapOf(
+        "UP" to "W",
+        "DOWN" to "S",
+        "LEFT" to "A",
+        "RIGHT" to "D",
+        "A" to "SPACE",
+        "B" to "CTRL",
+        "X" to "R",
+        "Y" to "F",
+        "LB" to "SHIFT",
+        "RB" to "E",
+        "START" to "ESC",
+        "SELECT" to "TAB"
+    )
+
+    val RACING_MAP: Map<String, String> = mapOf(
+        "UP" to "W",
+        "DOWN" to "S",
+        "LEFT" to "A",
+        "RIGHT" to "D",
+        "A" to "SPACE",
+        "B" to "R",
+        "X" to "C",
+        "Y" to "F",
+        "LB" to "Q",
+        "RB" to "E",
+        "START" to "ENTER",
+        "SELECT" to "ESC"
+    )
+
+    val PRESETS: Map<String, Map<String, String>> = linkedMapOf(
+        "Default" to DEFAULT_MAP,
+        "WASD FPS" to WASD_FPS_MAP,
+        "Racing" to RACING_MAP
+    )
+
+    val AVAILABLE_KEY_BINDINGS = listOf(
+        "UP", "DOWN", "LEFT", "RIGHT",
+        "W", "A", "S", "D", "Q", "E", "R", "F", "C", "Z", "X",
+        "SPACE", "SHIFT", "CTRL", "ALT", "ENTER", "ESC", "TAB"
+    )
+}
 
 data class CustomMacroTile(
     val id: String,

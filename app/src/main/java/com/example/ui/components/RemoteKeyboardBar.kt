@@ -3,12 +3,15 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -44,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -52,6 +57,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -83,6 +89,7 @@ fun RemoteKeyboardBar(
     onUpdateQuickKeys: (List<String>) -> Unit,
     onResetQuickKeys: () -> Unit,
     onClose: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -109,287 +116,383 @@ fun RemoteKeyboardBar(
         modifier = modifier.fillMaxWidth()
     ) {
         Surface(
-            color = DarkSurface,
+            color = if (compact) DarkSurface.copy(alpha = 0.94f) else DarkSurface,
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             tonalElevation = 6.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
+            border = BorderStroke(1.dp, BorderDark),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp)
             ) {
-                // Section: 2-Layer Grid of Custom Quick Keys (Top 4 + Bottom 4) + End Plus (+) Button
                 val activeItems = customKeyCodes.take(8).map { KeyboardCatalog.find(it) }
-                val topRowKeys = activeItems.take(4)
-                val bottomRowKeys = activeItems.drop(4).take(4)
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 2-Layer Layout: Top 4 buttons and Bottom 4 buttons
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Top Layer (up to 4)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            topRowKeys.forEach { keyItem ->
-                                SpecialKeyButton(
-                                    label = keyItem.label,
-                                    onClick = { onKeyPress(keyItem.code) }
-                                )
-                            }
-                        }
-
-                        // Bottom Layer (up to 4)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            bottomRowKeys.forEach { keyItem ->
-                                SpecialKeyButton(
-                                    label = keyItem.label,
-                                    onClick = { onKeyPress(keyItem.code) }
-                                )
-                            }
-                        }
-                    }
-
-                    // Plus (+) Button: appears at the end when scrolled to customize all buttons
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = CardDark,
-                        border = androidx.compose.foundation.BorderStroke(1.2.dp, BorderHighlight),
-                        modifier = Modifier
-                            .height(74.dp)
-                            .width(46.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showCustomizeDialog = true }
-                            .testTag("open_key_customizer_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Customize Additional Keys (+)",
-                                tint = DotGreenMild,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Mode Selector Bar: [⚡ Live Keys] / [📝 Text & Voice]
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (compact) {
+                    // Landscape overlay: single scrollable key strip + mode toggle + hide button so it never clips above IME.
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (!isDraftMode) DotGreenMild.copy(alpha = 0.2f) else CardDark,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (!isDraftMode) DotGreenMild else BorderDark),
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { isDraftMode = false }
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "⚡ Live Typing",
-                                fontSize = 11.sp,
-                                fontWeight = if (!isDraftMode) FontWeight.Bold else FontWeight.Normal,
-                                color = if (!isDraftMode) DotGreenMild else GraySecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            activeItems.forEach { keyItem ->
+                                SpecialKeyButton(
+                                    label = keyItem.label,
+                                    compact = true,
+                                    onClick = { onKeyPress(keyItem.code) }
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = CardDark,
+                                border = BorderStroke(1.dp, BorderHighlight),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .width(30.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .clickable { showCustomizeDialog = true }
+                                    .testTag("open_key_customizer_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Customize Additional Keys (+)",
+                                        tint = DotGreenMild,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (isDraftMode) DotGreenMild.copy(alpha = 0.2f) else CardDark,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isDraftMode) DotGreenMild else BorderDark),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { isDraftMode = true }
-                        ) {
-                            Text(
-                                text = "📝 Draft & Voice",
-                                fontSize = 11.sp,
-                                fontWeight = if (isDraftMode) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isDraftMode) DotGreenMild else GraySecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    // Hide Keyboard Button
-                    IconButton(
-                        onClick = {
-                            keyboardController?.hide()
-                            onClose()
-                        },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CardDark)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Keyboard,
-                            contentDescription = "Hide Keyboard",
-                            tint = DotGreenMild,
-                            modifier = Modifier.size(18.dp)
+                        ModeToggleChip(
+                            label = if (isDraftMode) "Draft" else "Live",
+                            selected = true,
+                            onClick = { isDraftMode = !isDraftMode }
                         )
+
+                        IconButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                onClose()
+                            },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CardDark)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = "Hide Keyboard",
+                                tint = DotGreenMild,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                } else {
+                    // Section: 2-Layer Grid of Custom Quick Keys (Top 4 + Bottom 4) + End Plus (+) Button
+                    val topRowKeys = activeItems.take(4)
+                    val bottomRowKeys = activeItems.drop(4).take(4)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                topRowKeys.forEach { keyItem ->
+                                    SpecialKeyButton(
+                                        label = keyItem.label,
+                                        onClick = { onKeyPress(keyItem.code) }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                bottomRowKeys.forEach { keyItem ->
+                                    SpecialKeyButton(
+                                        label = keyItem.label,
+                                        onClick = { onKeyPress(keyItem.code) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = CardDark,
+                            border = BorderStroke(1.2.dp, BorderHighlight),
+                            modifier = Modifier
+                                .height(74.dp)
+                                .width(46.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showCustomizeDialog = true }
+                                .testTag("open_key_customizer_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Customize Additional Keys (+)",
+                                    tint = DotGreenMild,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Mode Selector Bar: [Live Typing] / [Draft & Voice]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ModeToggleChip(
+                                label = "⚡ Live Typing",
+                                selected = !isDraftMode,
+                                onClick = { isDraftMode = false }
+                            )
+                            ModeToggleChip(
+                                label = "📝 Draft & Voice",
+                                selected = isDraftMode,
+                                onClick = { isDraftMode = true }
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                onClose()
+                            },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CardDark)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = "Hide Keyboard",
+                                tint = DotGreenMild,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
                 // Section: Input Field based on selected mode
+                val liveChangeHandler: (TextFieldValue) -> Unit = { incoming ->
+                    liveFieldValue = processLiveFieldChange(
+                        previous = liveFieldValue,
+                        incoming = incoming,
+                        onSendText = onSendText,
+                        onKeyPress = onKeyPress
+                    )
+                }
+                val liveKeyModifier = Modifier
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Backspace || event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DEL)
+                        ) {
+                            onKeyPress("BACKSPACE")
+                            liveFieldValue = TextFieldValue(" ", TextRange(1))
+                            true
+                        } else false
+                    }
+                    .testTag("remote_text_field")
+
                 if (!isDraftMode) {
-                    // --- LIVE TYPING MODE (Direct keystrokes to PC, 100% IME safe) ---
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
-                            value = liveFieldValue,
-                            onValueChange = { incoming ->
-                                val oldText = liveFieldValue.text
-                                val newText = incoming.text
-
-                                if (newText.length > oldText.length) {
-                                    val added = if (newText.startsWith(oldText)) {
-                                        newText.substring(oldText.length)
-                                    } else {
-                                        newText.replace(" ", "")
-                                    }
-                                    if (added.isNotEmpty()) onSendText(added)
-                                    liveFieldValue = TextFieldValue(" ", TextRange(1))
-                                } else if (newText.length < oldText.length) {
-                                    val deletedCount = (oldText.length - newText.length).coerceAtLeast(1)
-                                    repeat(deletedCount) {
-                                        onKeyPress("BACKSPACE")
-                                    }
-                                    liveFieldValue = TextFieldValue(" ", TextRange(1))
-                                } else {
-                                    if (newText != " ") {
-                                        val typed = newText.replace(" ", "")
-                                        if (typed.isNotEmpty()) onSendText(typed)
+                        if (compact) {
+                            CompactTypingField(
+                                value = liveFieldValue,
+                                onValueChange = liveChangeHandler,
+                                placeholder = "Live typing • ⌫ backspace • ↵ enter",
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        onKeyPress("ENTER")
                                         liveFieldValue = TextFieldValue(" ", TextRange(1))
-                                    } else {
-                                        liveFieldValue = incoming
                                     }
-                                }
-                            },
-                            placeholder = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(DotGreenMild)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Live typing • ⌫ backspace • ↵ enter",
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = GrayMuted
-                                    )
-                                }
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DotGreenMild,
-                                unfocusedBorderColor = BorderDark,
-                                focusedTextColor = WhitePrimary,
-                                unfocusedTextColor = WhitePrimary
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.None,
-                                autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Ascii,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = {
-                                    onKeyPress("ENTER")
-                                    liveFieldValue = TextFieldValue(" ", TextRange(1))
-                                }
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(focusRequester)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown && (event.key == Key.Backspace || event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DEL)) {
-                                        onKeyPress("BACKSPACE")
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(liveKeyModifier)
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = liveFieldValue,
+                                onValueChange = liveChangeHandler,
+                                placeholder = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(DotGreenMild)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Live typing • ⌫ backspace • ↵ enter",
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = GrayMuted
+                                        )
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = DotGreenMild,
+                                    unfocusedBorderColor = BorderDark,
+                                    focusedTextColor = WhitePrimary,
+                                    unfocusedTextColor = WhitePrimary
+                                ),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        onKeyPress("ENTER")
                                         liveFieldValue = TextFieldValue(" ", TextRange(1))
-                                        true
-                                    } else false
-                                }
-                                .testTag("remote_text_field")
-                        )
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(liveKeyModifier)
+                            )
+                        }
 
                         Spacer(modifier = Modifier.width(6.dp))
 
                         SpecialKeyButton(
                             label = "↵ Enter",
+                            compact = compact,
                             onClick = { onKeyPress("ENTER") }
                         )
                     }
                 } else {
-                    // --- DRAFT & VOICE MODE (Full sentence composition, copy-paste, voice dictation) ---
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            placeholder = {
-                                Text(
-                                    text = "Type sentence or use voice input...",
-                                    fontSize = 12.sp,
-                                    color = GrayMuted
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DotGreenMild,
-                                unfocusedBorderColor = BorderDark,
-                                focusedTextColor = WhitePrimary,
-                                unfocusedTextColor = WhitePrimary
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                autoCorrectEnabled = true,
-                                keyboardType = KeyboardType.Text,
-                                imeAction = ImeAction.Send
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (draftText.isNotEmpty()) {
-                                        onSendText(draftText)
-                                        draftText = ""
+                        if (compact) {
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = WhitePrimary, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(DotGreenMild),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    autoCorrectEnabled = true,
+                                    keyboardType = KeyboardType.Text,
+                                    imeAction = ImeAction.Send
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (draftText.isNotEmpty()) {
+                                            onSendText(draftText)
+                                            draftText = ""
+                                        }
                                     }
-                                }
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(focusRequester)
-                                .testTag("remote_draft_field")
-                        )
+                                ),
+                                decorationBox = { inner ->
+                                    Box(
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(CardDark)
+                                            .border(1.dp, DotGreenMild, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (draftText.isEmpty()) {
+                                            Text("Type text to send…", fontSize = 12.sp, color = GrayMuted)
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(focusRequester)
+                                    .testTag("remote_draft_field")
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it },
+                                placeholder = {
+                                    Text(
+                                        text = "Type sentence or use voice input...",
+                                        fontSize = 12.sp,
+                                        color = GrayMuted
+                                    )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = DotGreenMild,
+                                    unfocusedBorderColor = BorderDark,
+                                    focusedTextColor = WhitePrimary,
+                                    unfocusedTextColor = WhitePrimary
+                                ),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    autoCorrectEnabled = true,
+                                    keyboardType = KeyboardType.Text,
+                                    imeAction = ImeAction.Send
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (draftText.isNotEmpty()) {
+                                            onSendText(draftText)
+                                            draftText = ""
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(focusRequester)
+                                    .testTag("remote_draft_field")
+                            )
+                        }
 
                         Spacer(modifier = Modifier.width(6.dp))
 
@@ -397,7 +500,7 @@ fun RemoteKeyboardBar(
                             IconButton(
                                 onClick = { draftText = "" },
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(if (compact) 32.dp else 36.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(CardDark)
                             ) {
@@ -418,12 +521,13 @@ fun RemoteKeyboardBar(
                                 }
                             },
                             shape = RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, DotGreenMild),
+                            contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 16.dp, vertical = 0.dp),
+                            border = BorderStroke(1.dp, DotGreenMild),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = DotGreenMild.copy(alpha = 0.15f),
                                 contentColor = DotGreenMild
                             ),
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier.height(if (compact) 34.dp else 48.dp)
                         ) {
                             Text(text = "Send ↵", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
@@ -443,21 +547,124 @@ fun RemoteKeyboardBar(
     }
 }
 
+private fun processLiveFieldChange(
+    previous: TextFieldValue,
+    incoming: TextFieldValue,
+    onSendText: (String) -> Unit,
+    onKeyPress: (String) -> Unit
+): TextFieldValue {
+    val oldText = previous.text
+    val newText = incoming.text
+    if (newText.length > oldText.length) {
+        val added = if (newText.startsWith(oldText)) {
+            newText.substring(oldText.length)
+        } else {
+            newText.replace(" ", "")
+        }
+        if (added.isNotEmpty()) onSendText(added)
+        return TextFieldValue(" ", TextRange(1))
+    } else if (newText.length < oldText.length) {
+        val deletedCount = (oldText.length - newText.length).coerceAtLeast(1)
+        repeat(deletedCount) { onKeyPress("BACKSPACE") }
+        return TextFieldValue(" ", TextRange(1))
+    } else if (newText != " ") {
+        val typed = newText.replace(" ", "")
+        if (typed.isNotEmpty()) onSendText(typed)
+        return TextFieldValue(" ", TextRange(1))
+    }
+    return incoming
+}
+
+@Composable
+private fun CompactTypingField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: String,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    modifier: Modifier = Modifier
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = WhitePrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+        cursorBrush = SolidColor(DotGreenMild),
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        decorationBox = { inner ->
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CardDark)
+                    .border(1.dp, DotGreenMild, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(DotGreenMild)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = placeholder,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = GrayMuted
+                    )
+                }
+                inner()
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ModeToggleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) DotGreenMild.copy(alpha = 0.2f) else CardDark,
+        border = BorderStroke(1.dp, if (selected) DotGreenMild else BorderDark),
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onClick() }
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) DotGreenMild else GraySecondary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
 @Composable
 private fun SpecialKeyButton(
     label: String,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     OutlinedButton(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
+        contentPadding = PaddingValues(horizontal = if (compact) 9.dp else 14.dp, vertical = 0.dp),
+        border = BorderStroke(1.dp, BorderDark),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = CardDark,
             contentColor = WhitePrimary
         ),
-        modifier = Modifier.height(34.dp)
+        modifier = Modifier.height(if (compact) 28.dp else 34.dp)
     ) {
-        Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(text = label, fontSize = if (compact) 10.5.sp else 11.sp, fontWeight = FontWeight.Bold)
     }
 }

@@ -27,16 +27,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.GamepadPresets
 import com.example.ui.theme.BorderDark
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.DotGreenMild
@@ -46,14 +54,57 @@ import com.example.ui.theme.TrueBlack
 import com.example.ui.theme.WhitePrimary
 import com.example.viewmodel.AirGlideUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GamepadScreen(
     state: AirGlideUiState,
     onBack: () -> Unit,
     onButtonPress: (String) -> Unit,
+    onSelectPreset: (String) -> Unit = {},
+    onBindButton: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var isBindingMode by remember { mutableStateOf(false) }
+    var editingButtonId by remember { mutableStateOf<String?>(null) }
+
+    fun keyLabel(btnId: String): String = state.gamepadKeyMap[btnId] ?: (GamepadPresets.DEFAULT_MAP[btnId] ?: btnId)
+
+    fun handlePadTap(btnId: String) {
+        if (isBindingMode) editingButtonId = btnId else onButtonPress("GP_$btnId")
+    }
+
+    editingButtonId?.let { targetBtn ->
+        AlertDialog(
+            onDismissRequest = { editingButtonId = null },
+            containerColor = CardDark,
+            title = { Text("Bind $targetBtn button", color = WhitePrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GamepadPresets.AVAILABLE_KEY_BINDINGS.forEach { keyOption ->
+                        val selected = keyLabel(targetBtn).equals(keyOption, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) Color(0xFF0284C7) else ElevatedSurface,
+                            border = BorderStroke(1.dp, if (selected) Color(0xFF38BDF8) else BorderDark),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onBindButton(targetBtn, keyOption)
+                                    editingButtonId = null
+                                }
+                        ) {
+                            Text(keyOption, color = WhitePrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editingButtonId = null }) { Text("Done") }
+            }
+        )
+    }
+
     DisposableEffect(Unit) {
         val activity = context as? Activity
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -72,7 +123,7 @@ fun GamepadScreen(
         // --- Top Bar ---
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -94,14 +145,36 @@ fun GamepadScreen(
                 Text("Back", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = WhitePrimary)
             }
 
-            Text(
-                text = "🎮 Gamepad",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF38BDF8)
-            )
+            GamepadPresets.PRESETS.keys.forEach { preset ->
+                val active = state.activeGamepadPreset == preset
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) Color(0xFF0284C7) else CardDark,
+                    border = BorderStroke(1.dp, if (active) Color(0xFF38BDF8) else BorderDark),
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectPreset(preset) }
+                ) {
+                    Text(preset, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WhitePrimary, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                }
+            }
 
-            // Telemetry indicator
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isBindingMode) Color(0xFFF59E0B).copy(alpha = 0.25f) else CardDark,
+                border = BorderStroke(1.dp, if (isBindingMode) Color(0xFFF59E0B) else BorderDark),
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { isBindingMode = !isBindingMode }
+            ) {
+                Text(
+                    text = if (isBindingMode) "Editing Keys ✓" else "Edit Keys",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isBindingMode) Color(0xFFFBBF24) else GraySecondary,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            com.example.ui.components.HelpButton("Gamepad", "Pick a preset (Default, WASD FPS, Racing) or tap Edit Keys to customize any button binding for Windows, Linux, or macOS.")
             val telem = state.laptopTelemetry
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -125,17 +198,17 @@ fun GamepadScreen(
         ) {
             GamepadTriggerButton(
                 label = "LB",
-                subtitle = "Bumper Left",
+                subtitle = keyLabel("LB"),
                 color = Color(0xFF0284C7),
-                onClick = { onButtonPress("GP_LB") },
+                onClick = { handlePadTap("LB") },
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(16.dp))
             GamepadTriggerButton(
                 label = "RB",
-                subtitle = "Bumper Right",
+                subtitle = keyLabel("RB"),
                 color = Color(0xFF0284C7),
-                onClick = { onButtonPress("GP_RB") },
+                onClick = { handlePadTap("RB") },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -161,10 +234,13 @@ fun GamepadScreen(
                         .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                         .background(Color(0xFF1E293B))
                         .border(BorderStroke(1.5.dp, Color(0xFF334155)), RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                        .clickable { onButtonPress("GP_UP") },
+                        .clickable { handlePadTap("UP") },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▲", fontSize = 22.sp, color = Color(0xFF38BDF8))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("▲", fontSize = 18.sp, color = Color(0xFF38BDF8))
+                        Text(keyLabel("UP"), fontSize = 8.5.sp, color = GraySecondary)
+                    }
                 }
 
                 // Down
@@ -175,10 +251,13 @@ fun GamepadScreen(
                         .clip(RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp))
                         .background(Color(0xFF1E293B))
                         .border(BorderStroke(1.5.dp, Color(0xFF334155)), RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp))
-                        .clickable { onButtonPress("GP_DOWN") },
+                        .clickable { handlePadTap("DOWN") },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▼", fontSize = 22.sp, color = Color(0xFF38BDF8))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(keyLabel("DOWN"), fontSize = 8.5.sp, color = GraySecondary)
+                        Text("▼", fontSize = 18.sp, color = Color(0xFF38BDF8))
+                    }
                 }
 
                 // Left
@@ -189,10 +268,13 @@ fun GamepadScreen(
                         .clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
                         .background(Color(0xFF1E293B))
                         .border(BorderStroke(1.5.dp, Color(0xFF334155)), RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
-                        .clickable { onButtonPress("GP_LEFT") },
+                        .clickable { handlePadTap("LEFT") },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("◀", fontSize = 22.sp, color = Color(0xFF38BDF8))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("◀", fontSize = 18.sp, color = Color(0xFF38BDF8))
+                        Text(keyLabel("LEFT"), fontSize = 8.5.sp, color = GraySecondary)
+                    }
                 }
 
                 // Right
@@ -203,10 +285,13 @@ fun GamepadScreen(
                         .clip(RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp))
                         .background(Color(0xFF1E293B))
                         .border(BorderStroke(1.5.dp, Color(0xFF334155)), RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp))
-                        .clickable { onButtonPress("GP_RIGHT") },
+                        .clickable { handlePadTap("RIGHT") },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▶", fontSize = 22.sp, color = Color(0xFF38BDF8))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("▶", fontSize = 18.sp, color = Color(0xFF38BDF8))
+                        Text(keyLabel("RIGHT"), fontSize = 8.5.sp, color = GraySecondary)
+                    }
                 }
 
                 // Center pivot
@@ -229,14 +314,14 @@ fun GamepadScreen(
                     border = BorderStroke(1.dp, Color(0xFF334155)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable { onButtonPress("GP_SELECT") }
+                        .clickable { handlePadTap("SELECT") }
                 ) {
                     Text(
-                        text = "SELECT",
-                        fontSize = 11.sp,
+                        text = "SELECT (${keyLabel("SELECT")})",
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = GraySecondary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
 
@@ -246,14 +331,14 @@ fun GamepadScreen(
                     border = BorderStroke(1.dp, Color(0xFF334155)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable { onButtonPress("GP_START") }
+                        .clickable { handlePadTap("START") }
                 ) {
                     Text(
-                        text = "START",
-                        fontSize = 11.sp,
+                        text = "START (${keyLabel("START")})",
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = WhitePrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -263,32 +348,32 @@ fun GamepadScreen(
                 modifier = Modifier.size(190.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Y (Top - Amber)
                 GamepadActionButton(
                     label = "Y",
+                    keyTag = keyLabel("Y"),
                     color = Color(0xFFF59E0B),
-                    onClick = { onButtonPress("GP_Y") },
+                    onClick = { handlePadTap("Y") },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
-                // A (Bottom - Green)
                 GamepadActionButton(
                     label = "A",
+                    keyTag = keyLabel("A"),
                     color = Color(0xFF10B981),
-                    onClick = { onButtonPress("GP_A") },
+                    onClick = { handlePadTap("A") },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
-                // X (Left - Blue)
                 GamepadActionButton(
                     label = "X",
+                    keyTag = keyLabel("X"),
                     color = Color(0xFF3B82F6),
-                    onClick = { onButtonPress("GP_X") },
+                    onClick = { handlePadTap("X") },
                     modifier = Modifier.align(Alignment.CenterStart)
                 )
-                // B (Right - Red)
                 GamepadActionButton(
                     label = "B",
+                    keyTag = keyLabel("B"),
                     color = Color(0xFFEF4444),
-                    onClick = { onButtonPress("GP_B") },
+                    onClick = { handlePadTap("B") },
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -300,7 +385,7 @@ fun GamepadScreen(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Mapped to Arrow Keys, Space, Esc, Enter, Z, X, Q, E • Zero Latency",
+                text = if (isBindingMode) "Tap any button to rebind its desktop key" else "Preset: ${state.activeGamepadPreset} • Tap Edit Keys to customize any button",
                 fontSize = 11.sp,
                 color = GraySecondary
             )
@@ -339,13 +424,14 @@ private fun GamepadTriggerButton(
 @Composable
 private fun GamepadActionButton(
     label: String,
+    keyTag: String,
     color: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
-            .size(56.dp)
+            .size(58.dp)
             .clip(CircleShape)
             .background(
                 Brush.radialGradient(
@@ -356,11 +442,19 @@ private fun GamepadActionButton(
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White
+            )
+            Text(
+                text = keyTag,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.85f)
+            )
+        }
     }
 }

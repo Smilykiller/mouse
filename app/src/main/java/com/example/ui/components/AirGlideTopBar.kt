@@ -45,7 +45,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.AppRole
 import com.example.model.AppScreen
 import com.example.model.TouchpadLayout
 import com.example.ui.theme.BorderDark
@@ -61,7 +60,6 @@ import com.example.ui.theme.WhitePrimary
 @Composable
 fun AirGlideTopBar(
     currentScreen: AppScreen,
-    role: AppRole,
     layout: TouchpadLayout,
     targetIp: String,
     targetPort: Int,
@@ -71,7 +69,6 @@ fun AirGlideTopBar(
     isNetworkConnected: Boolean,
     onNavigateBackToHub: () -> Unit,
     onOpenConnectivity: () -> Unit,
-    onRoleChange: (AppRole) -> Unit,
     onLayoutChange: (TouchpadLayout) -> Unit,
     onToggleKeyboard: () -> Unit,
     onOpenScriptModal: () -> Unit,
@@ -127,40 +124,6 @@ fun AirGlideTopBar(
                         fontWeight = FontWeight.Bold,
                         color = WhitePrimary
                     )
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Role badge with switcher
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = CardDark,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                onRoleChange(if (role == AppRole.CONTROLLER) AppRole.HOST else AppRole.CONTROLLER)
-                            }
-                            .testTag("role_switch_badge")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (role == AppRole.CONTROLLER) Icons.Default.PhoneAndroid else Icons.Default.Laptop,
-                                contentDescription = "Role",
-                                tint = WhitePrimary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (role == AppRole.CONTROLLER) "Controller" else "Host",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = WhitePrimary
-                            )
-                        }
-                    }
                 }
 
                 // Action Buttons: compact row with overflow dropdown menu to prevent any screen overlap
@@ -168,7 +131,7 @@ fun AirGlideTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (currentScreen == AppScreen.TRACKPAD && role == AppRole.CONTROLLER) {
+                    if (currentScreen == AppScreen.TRACKPAD) {
                         // Layout Switcher Dropdown
                         Box {
                             IconButton(
@@ -287,27 +250,18 @@ fun AirGlideTopBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (role == AppRole.CONTROLLER) {
-                    Text(
-                        text = if (isNetworkConnected) "Target: $targetIp:$targetPort (Local: $localIp)" else "Local Wi-Fi / Hotspot needed",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = GraySecondary
-                    )
-                    Text(
-                        text = "Packets: $packetsSent",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = WhitePrimary
-                    )
-                } else {
-                    Text(
-                        text = "Host listening on port $targetPort (IP: $localIp)",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = WhitePrimary
-                    )
-                }
+                Text(
+                    text = if (isNetworkConnected) "Target: $targetIp:$targetPort (Local: $localIp)" else "Local Wi-Fi / Hotspot needed",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = GraySecondary
+                )
+                Text(
+                    text = "Packets: $packetsSent",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = WhitePrimary
+                )
             }
         }
     }

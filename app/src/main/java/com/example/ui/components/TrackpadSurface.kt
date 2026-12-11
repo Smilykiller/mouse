@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -36,20 +35,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.TrackpadPhysics
 import com.example.model.MousePadTheme
-import com.example.ui.theme.BorderDark
-import com.example.ui.theme.CardDark
-import com.example.ui.theme.GrayMuted
-import com.example.ui.theme.WhitePrimary
-import java.io.File
+import com.example.ui.theme.CoralActive
+import com.example.ui.theme.LocalKineticChroma
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianCard
+import com.example.util.BitmapUtils
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 fun TrackpadSurface(
@@ -59,6 +63,7 @@ fun TrackpadSurface(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
     enableTapToClick: Boolean = true,
+    hapticsEnabled: Boolean = true,
     label: String = "TRACKPAD SURFACE",
     onScroll: (Float) -> Unit = {},
     onLeftDown: () -> Unit = {},
@@ -71,14 +76,20 @@ fun TrackpadSurface(
     theme: MousePadTheme = MousePadTheme.STEALTH,
     customImagePath: String? = null,
     dragLockActive: Boolean = false,
+    inertialScrollEnabled: Boolean = true,
     onToggleDragLock: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val chroma = LocalKineticChroma.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val haptic = remember(context) { com.example.util.HapticFeedbackHelper(context) }
 
+    val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
+    val currentDragLockActive by rememberUpdatedState(dragLockActive)
+    val currentInertialEnabled by rememberUpdatedState(inertialScrollEnabled)
     val currentOnPointerMove by rememberUpdatedState(onPointerMove)
     val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+
     val currentOnLongPress by rememberUpdatedState(onLongPress)
     val currentOnScroll by rememberUpdatedState(onScroll)
     val currentOnLeftDown by rememberUpdatedState(onLeftDown)
@@ -92,34 +103,28 @@ fun TrackpadSurface(
     var touchPosition by remember { mutableStateOf<Offset?>(null) }
     var isTouching by remember { mutableStateOf(false) }
     var isDragActive by remember { mutableStateOf(false) }
+    var inertiaJob by remember { mutableStateOf<Job?>(null) }
 
     var lastTapUpTime by remember { mutableStateOf(0L) }
     var lastTapPosition by remember { mutableStateOf(Offset.Zero) }
-    var lastInteractionTime by remember { mutableStateOf(System.currentTimeMillis()) }
+    var lastInteractionTime by remember { mutableStateOf(android.os.SystemClock.uptimeMillis()) }
 
-    // Load custom gallery image if selected
+    // Load downsampled custom gallery image if selected
     val customBitmap = remember(customImagePath, theme) {
         if (theme == MousePadTheme.CUSTOM_PHOTO && !customImagePath.isNullOrBlank()) {
-            val file = File(customImagePath)
-            if (file.exists()) {
-                try {
-                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                } catch (e: Exception) {
-                    null
-                }
-            } else null
+            BitmapUtils.decodeSampledBitmapFromFile(customImagePath, maxWidth = 1080, maxHeight = 1080)
         } else null
     }
 
     // Determine theme base colors
-    val palette = remember(theme) {
+    val palette = remember(theme, chroma.primaryAccent) {
         when (theme) {
             MousePadTheme.STEALTH -> PadPalette(
-                bgTop = Color(0xFF131D2E),
-                bgBottom = Color(0xFF090D15),
-                accent = Color(0xFF38BDF8),
-                border = Color(0xFF1E293B),
-                ripple = Color(0xFF38BDF8)
+                bgTop = Color(0xFF121826),
+                bgBottom = Color(0xFF090B10),
+                accent = chroma.primaryAccent,
+                border = chroma.primaryAccent.copy(alpha = 0.28f),
+                ripple = chroma.primaryAccent
             )
             MousePadTheme.CYBER_NEON -> PadPalette(
                 bgTop = Color(0xFF0D172E),
@@ -227,10 +232,13 @@ fun TrackpadSurface(
             .pointerInput(enableTapToClick) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    inertiaJob?.cancel()
+                    inertiaJob = null
                     touchPosition = down.position
                     isTouching = true
-                    lastInteractionTime = System.currentTimeMillis()
-                    val downTime = System.currentTimeMillis()
+                    lastInteractionTime = android.os.SystemClock.uptimeMillis()
+                    val downTime = android.os.SystemClock.uptimeMillis()
+                    val scrollVelocityTracker = VelocityTracker()
                     var hasMoved = false
                     var usedTwoFingers = false
                     var twoFingersMoved = false
@@ -247,23 +255,24 @@ fun TrackpadSurface(
                     var threeFingerStartX = 0f
 
                     // 1. Double-Tap and Drag Recognition
-                    val isDoubleTapDrag = (downTime - lastTapUpTime < 320L) &&
-                            (down.position - lastTapPosition).getDistance() < 140f
+                    val isDoubleTapDrag = enableTapToClick && (downTime - lastTapUpTime < viewConfiguration.doubleTapTimeoutMillis) &&
+                            (down.position - lastTapPosition).getDistance() < viewConfiguration.touchSlop * 4f
 
                     var draggingStarted = false
-                    if (isDoubleTapDrag) {
+                    if (isDoubleTapDrag && !currentDragLockActive) {
                         draggingStarted = true
                         isDragActive = true
-                        haptic.heavyClick()
+                        if (currentHapticsEnabled) haptic.heavyClick()
                         currentOnLeftDown()
                     }
 
+                    try {
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
 
                         if (pressed.isEmpty()) {
-                            val duration = System.currentTimeMillis() - downTime
+                            val duration = android.os.SystemClock.uptimeMillis() - downTime
                             if (draggingStarted || isDragActive) {
                                 currentOnLeftUp()
                                 isDragActive = false
@@ -271,24 +280,46 @@ fun TrackpadSurface(
                                 lastTapUpTime = 0L
                             } else if (usedFourFingers && duration < 350L) {
                                 // 4-Finger Tap: Action Center
-                                haptic.heavyClick()
+                                if (currentHapticsEnabled) haptic.heavyClick()
                                 currentOnWinA()
-                            } else if (usedTwoFingers && !twoFingersMoved && duration < 380L) {
+                            } else if (usedTwoFingers && !usedThreeFingers && !usedFourFingers && !twoFingersMoved && duration < 380L) {
                                 // Two-finger tap: Right Click
-                                haptic.heavyClick()
+                                if (currentHapticsEnabled) haptic.heavyClick()
                                 currentOnLongPress()
+                            } else if (isTwoFingerScrolling && currentInertialEnabled) {
+                                val vy = scrollVelocityTracker.calculateVelocity().y
+                                if (kotlin.math.abs(vy) > 180f) {
+                                    inertiaJob?.cancel()
+                                    inertiaJob = scope.launch {
+                                        var remaining = vy.coerceIn(-4200f, 4200f)
+                                        while (isActive) {
+                                            val (stepDy, nextV) = TrackpadPhysics.decayInertialStep(remaining)
+                                            if (nextV == 0f) break
+                                            currentOnScroll(stepDy)
+                                            remaining = nextV
+                                            delay(16L)
+                                        }
+                                    }
+                                }
                             } else if (!hasMoved && !usedTwoFingers && !usedThreeFingers && !usedFourFingers && enableTapToClick) {
                                 if (duration < 280L) {
-                                    lastTapUpTime = System.currentTimeMillis()
+                                    lastTapUpTime = android.os.SystemClock.uptimeMillis()
                                     lastTapPosition = down.position
-                                    haptic.click()
+                                    if (currentHapticsEnabled) haptic.click()
                                     currentOnTap()
                                 } else if (duration >= 500L) {
-                                    haptic.heavyClick()
+                                    if (currentHapticsEnabled) haptic.heavyClick()
                                     currentOnLongPress()
                                 }
                             }
                             break
+                        }
+
+                        if (pressed.size > 1 && draggingStarted) {
+                            currentOnLeftUp()
+                            draggingStarted = false
+                            isDragActive = false
+                            lastTapUpTime = 0L
                         }
 
                         // --- 4-Finger Gesture ---
@@ -298,6 +329,10 @@ fun TrackpadSurface(
                             continue
                         }
 
+                        if (usedFourFingers) {
+                            pressed.forEach { it.consume() }
+                            continue
+                        }
                         // --- 3-Finger Windows Gestures ---
                         if (pressed.size == 3) {
                             val avgX = pressed.map { it.position.x }.average().toFloat()
@@ -311,17 +346,17 @@ fun TrackpadSurface(
                                 val dy = avgY - threeFingerStartY
                                 if (dy < -65f) {
                                     // Swipe UP -> Task View
-                                    haptic.click()
+                                    if (currentHapticsEnabled) haptic.click()
                                     currentOnWinTab()
                                     threeFingersTriggered = true
                                 } else if (dy > 65f) {
                                     // Swipe DOWN -> Show Desktop
-                                    haptic.click()
+                                    if (currentHapticsEnabled) haptic.click()
                                     currentOnWinD()
                                     threeFingersTriggered = true
                                 } else if (Math.abs(dx) > 65f) {
                                     // Swipe LEFT/RIGHT -> Switch App
-                                    haptic.click()
+                                    if (currentHapticsEnabled) haptic.click()
                                     currentOnAltTab()
                                     threeFingersTriggered = true
                                 }
@@ -330,6 +365,10 @@ fun TrackpadSurface(
                             continue
                         }
 
+                        if (usedThreeFingers) {
+                            pressed.forEach { it.consume() }
+                            continue
+                        }
                         // --- 2-Finger Gestures (Scroll, Pinch Zoom & Right Click) ---
                         if (pressed.size == 2) {
                             val span = (pressed[0].position - pressed[1].position).getDistance()
@@ -355,11 +394,12 @@ fun TrackpadSurface(
                                     lastCenterY = centerY
                                 } else if (!isPinchZooming) {
                                     val dy = centerY - lastCenterY
-                                    lastCenterY = centerY
-                                    if (Math.abs(dy) > 1.2f) {
+                                    scrollVelocityTracker.addPosition(pressed[0].uptimeMillis, Offset(0f, centerY))
+                                    if (isTwoFingerScrolling || Math.abs(dy) > viewConfiguration.touchSlop) {
+                                        lastCenterY = centerY
                                         isTwoFingerScrolling = true
                                         twoFingersMoved = true
-                                        if (Math.abs(dy) > 6f) haptic.scrollTick()
+                                        if (Math.abs(dy) > 6f && currentHapticsEnabled) haptic.scrollTick()
                                         currentOnScroll(dy)
                                     }
                                 }
@@ -379,18 +419,10 @@ fun TrackpadSurface(
                         val currentPos = change.position
                         val dx = currentPos.x - lastPosition.x
                         val dy = currentPos.y - lastPosition.y
-                        val elapsed = System.currentTimeMillis() - downTime
 
-                        // Press and Hold in place for > 380ms initiates drag mode
-                        if (!hasMoved && !draggingStarted && elapsed > 380L) {
-                            draggingStarted = true
-                            isDragActive = true
-                            haptic.heavyClick()
-                            currentOnLeftDown()
-                        }
 
                         if (Math.abs(dx) > 0.01f || Math.abs(dy) > 0.01f) {
-                            hasMoved = true
+                            if ((currentPos - down.position).getDistance() > viewConfiguration.touchSlop) hasMoved = true
                             lastPosition = currentPos
                             touchPosition = currentPos
                             change.consume()
@@ -398,11 +430,13 @@ fun TrackpadSurface(
                         }
                     }
 
-                    isTouching = false
-                    touchPosition = null
-                    if (isDragActive) {
-                        currentOnLeftUp()
-                        isDragActive = false
+                    } finally {
+                        isTouching = false
+                        touchPosition = null
+                        if (isDragActive) {
+                            currentOnLeftUp()
+                            isDragActive = false
+                        }
                     }
                 }
             }
@@ -468,8 +502,7 @@ fun TrackpadSurface(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = if (dragLockActive) "🔒 Dragging • Tap to Drop"
-                           else "👆 1-Finger Tap to Click • ✌️ 2-Finger Scroll & Zoom • 2-Tap Drag",
+                    text = if (dragLockActive) "Drag lock active" else "Tap to click · Two fingers to scroll",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (dragLockActive) Color(0xFFFBBF24) else Color(0xFF94A3B8),
